@@ -1,6 +1,6 @@
 @props(['name', 'title' => null])
 {{--
-    Abrir:  $dispatch('open-sheet', 'nome')   |  Livewire: $this->dispatch('open-sheet', 'nome')
+    Abrir:  $dispatch('open-sheet', 'nome')  (sempre abre rolado para o topo)   |  Livewire: $this->dispatch('open-sheet', 'nome')
     Fechar: $dispatch('close-sheet', 'nome')  |  close() dentro do conteúdo
     No desktop vira um modal centralizado. Arraste para baixo para fechar no celular.
 --}}
@@ -13,7 +13,7 @@
         move(e) { if (this.startY !== null) this.dragY = Math.max(0, e.touches[0].clientY - this.startY) },
         end() { if (this.dragY > 100) this.close(); this.dragY = 0; this.startY = null },
      }"
-     x-on:open-sheet.window="if ($event.detail === @js($name) || $event.detail?.[0] === @js($name)) open = true"
+     x-on:open-sheet.window="if ($event.detail === @js($name) || $event.detail?.[0] === @js($name)) { open = true; $nextTick(() => $refs.panel.scrollTop = 0) }"
      x-on:close-sheet.window="if ($event.detail === @js($name) || $event.detail?.[0] === @js($name)) close()"
      x-on:keydown.escape.window="close()"
      x-effect="document.body.style.overflow = open ? 'hidden' : ''"
@@ -24,8 +24,8 @@
          x-transition:enter="transition duration-250 ease-out" x-transition:enter-start="translate-y-full lg:translate-y-4 lg:opacity-0" x-transition:enter-end="translate-y-0 lg:opacity-100"
          x-transition:leave="transition duration-200 ease-in" x-transition:leave-start="translate-y-0 lg:opacity-100" x-transition:leave-end="translate-y-full lg:translate-y-4 lg:opacity-0"
          :style="dragY ? `transform: translateY(${dragY}px)` : ''"
-         role="dialog" aria-modal="true" @if ($title) aria-label="{{ $title }}" @endif
-         class="fixed inset-x-0 bottom-0 max-h-[90dvh] overflow-y-auto rounded-t-3xl bg-card pb-safe shadow-2xl lg:inset-x-auto lg:bottom-auto lg:left-1/2 lg:top-1/2 lg:w-full lg:max-w-md lg:-translate-x-1/2 lg:-translate-y-1/2 lg:rounded-3xl">
+         x-ref="panel" role="dialog" aria-modal="true" @if ($title) aria-label="{{ $title }}" @endif
+         class="fixed inset-x-0 bottom-0 max-h-[90dvh] overflow-y-auto overscroll-contain [overflow-anchor:none] rounded-t-3xl bg-card pb-safe shadow-2xl lg:inset-x-auto lg:bottom-auto lg:left-1/2 lg:top-1/2 lg:w-full lg:max-w-md lg:-translate-x-1/2 lg:-translate-y-1/2 lg:rounded-3xl">
         <div class="sticky top-0 z-10 bg-card px-5 pt-3" @touchstart="start" @touchmove="move" @touchend="end">
             <div class="mx-auto mb-3 h-1.5 w-10 rounded-full bg-line lg:hidden"></div>
             @if ($title)

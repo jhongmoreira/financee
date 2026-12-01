@@ -37,6 +37,16 @@ it('lança uma despesa paga hoje', function () {
         ->paid_at->toDateString()->toBe('2026-11-15')->user_id->toBe($this->user->id);
 });
 
+it('novo lançamento e "salvar e criar outro" pedem foco no valor; editar não', function () {
+    $component = Livewire::test(EntryForm::class)->call('open', 'expense')->assertDispatched('entry-form-ready');
+
+    $component->set('amount', 1000)->set('description', 'Pão')->set('account_id', (string) $this->account->id)
+        ->call('save', true)->assertHasNoErrors()->assertDispatched('entry-form-ready')->assertNotDispatched('close-sheet');
+
+    Livewire::test(EntryForm::class)->call('edit', 'transaction', Transaction::firstOrFail()->id)
+        ->assertDispatched('open-sheet')->assertNotDispatched('entry-form-ready');
+});
+
 it('data futura vira pendente automaticamente', function () {
     Livewire::test(EntryForm::class)->call('open', 'expense')
         ->set('date', '2026-11-30')->assertSet('paid', false)
@@ -130,7 +140,7 @@ it('sugere as descrições recentes do mesmo tipo e meio, sem repetir', function
     foreach (['Padaria' => '2026-11-01', 'Farmácia' => '2026-11-10', 'padaria ' => '2026-11-12', 'Mercado' => '2026-11-14'] as $desc => $date) {
         Transaction::factory()->create(['description' => $desc, 'account_id' => $this->account->id, 'date' => $date]);
     }
-    Transaction::factory()->income()->create(['description' => 'Salário', 'account_id' => $this->account->id]);
+    Transaction::factory()->income()->create(['description' => 'Salário', 'account_id' => $this->account->id, 'date' => '2026-11-05']);
     app(InvoiceService::class)->createPurchase($card, 'Netflix', null, CarbonImmutable::parse('2026-11-05'), 3990);
 
     $expense = Livewire::test(EntryForm::class)->call('open', 'expense')->viewData('suggestions');
