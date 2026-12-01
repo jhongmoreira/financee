@@ -1,4 +1,15 @@
-<div>
+{{-- Novo lançamento: abre no topo com o foco no valor (no clique, para o teclado do celular subir, e de novo após o Livewire responder) --}}
+<div x-data="{
+        focusAmount() {
+            this.$nextTick(() => {
+                const field = this.$el.querySelector('#f-amount');
+                if (! field) return;
+                field.closest('[role=dialog]').scrollTop = 0;
+                if (document.activeElement !== field) field.focus({ preventScroll: true });
+            });
+        },
+     }"
+     x-on:open-entry.window="focusAmount()" x-on:entry-form-ready.window="focusAmount()">
     <x-ui.bottom-sheet name="entry-form" :title="$editingId ? 'Editar lançamento' : 'Novo lançamento'">
         <form wire:submit="save" class="space-y-4">
             {{-- Tipo --}}
