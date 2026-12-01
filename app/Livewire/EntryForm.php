@@ -100,6 +100,7 @@ class EntryForm extends Component
         $this->credit_card_id = $card ?: ($this->credit_card_id ?? $this->defaultCardId());
         $this->invoice_ref = $this->defaultInvoiceRef();
         $this->repeat = in_array($repeat, ['fixed', 'installments'], true) ? $repeat : 'none';
+        $this->dispatch('entry-form-ready');
     }
 
     #[On('edit-entry')]
@@ -236,6 +237,7 @@ class EntryForm extends Component
         if ($another) {
             $this->reset('editingId', 'planId', 'recurrenceId', 'amount', 'description', 'notes', 'installments', 'is_refund', 'repeat', 'end_date');
             $this->resetValidation();
+            $this->dispatch('entry-form-ready');
 
             return;
         }
