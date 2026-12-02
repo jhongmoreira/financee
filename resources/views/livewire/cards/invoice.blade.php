@@ -13,7 +13,20 @@
      x-on:touchstart.passive="startX = $event.touches[0].clientX"
      x-on:touchend="if (startX !== null) { const dx = $event.changedTouches[0].clientX - startX; if (Math.abs(dx) > 80 && !document.body.style.overflow) { dx > 0 ? $wire.previousMonth() : $wire.nextMonth() } startX = null }">
     <x-ui.app-bar :title="$card->name" :back="route('cards')">
-        <x-slot:actions><x-ui.privacy-toggle /></x-slot:actions>
+        <x-slot:actions>
+            <x-ui.privacy-toggle />
+            <button type="button" wire:click="toggleOrder" class="tap rounded-full p-2 text-muted hover:bg-card"
+                    aria-label="{{ $order === 'desc' ? 'Mostrar em ordem do início da fatura' : 'Mostrar mais recentes primeiro' }}"
+                    title="{{ $order === 'desc' ? 'Ordem: mais recentes primeiro' : 'Ordem: do início da fatura' }}">
+                @svg($order === 'asc' ? 'heroicon-o-bars-arrow-down' : 'heroicon-o-bars-arrow-up', 'size-6')
+            </button>
+            <button type="button" x-on:click="$dispatch('open-sheet', 'invoice-filters')" class="tap relative rounded-full p-2 text-muted hover:bg-card" aria-label="Filtros">
+                @svg('heroicon-o-funnel', 'size-6')
+                @if ($activeFilters)
+                    <span class="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-brand text-[10px] font-bold text-white">{{ $activeFilters }}</span>
+                @endif
+            </button>
+        </x-slot:actions>
         <x-slot:below>
             <x-ui.month-switcher :label="'Fatura de '.mb_strtolower(\App\Support\Month::label($invoice->month()))" />
         </x-slot:below>
@@ -101,25 +114,77 @@
         @endif
 
         {{-- Lançamentos da fatura --}}
-        @forelse ($groups as $day => $rows)
-            <section wire:key="iday-{{ $day }}">
-                <h2 class="mb-1.5 px-1 text-xs font-semibold uppercase tracking-wider text-muted">{{ \App\Support\Month::dayLabel(\Carbon\CarbonImmutable::parse($day)) }}</h2>
-                <x-ui.card class="divide-y divide-line overflow-hidden">
-                    @foreach ($rows as $row)
-                        <div wire:key="it-{{ $row['id'] }}"><x-ui.entry-row :row="$row" :show-pay="false" /></div>
-                    @endforeach
-                </x-ui.card>
-            </section>
-        @empty
-            <x-ui.card>
-                <x-ui.empty-state icon="credit-card" title="Nenhuma compra nesta fatura">
-                    <x-ui.button type="button" x-on:click="$dispatch('open-sheet', 'entry-form'); $dispatch('open-entry', { kind: 'card', card: '{{ $card->id }}' })">
-                        @svg('heroicon-o-plus', 'size-5') Lançar compra
-                    </x-ui.button>
-                </x-ui.empty-state>
-            </x-ui.card>
-        @endforelse
+        @if ($activeFilters)
+            <div class="flex items-center justify-between gap-3 px-1 text-sm">
+                <span class="text-muted">
+                    {{ $activeFilters }} {{ $activeFilters === 1 ? 'filtro ativo' : 'filtros ativos' }}
+                    @if ($filteredCount)
+                        · {{ $filteredCount }} {{ $filteredCount === 1 ? 'lançamento' : 'lançamentos' }} · <x-ui.money :value="$filteredTotal" class="font-semibold text-ink" />
+                    @endif
+                </span>
+                <button type="button" wire:click="clearFilters" class="shrink-0 font-medium text-brand">Limpar</button>
+            </div>
+        @endif
+
+        <div class="space-y-4" wire:loading.class="opacity-60" wire:target="type,category,installment,search,toggleOrder,clearFilters">
+            @forelse ($groups as $day => $rows)
+                <section wire:key="iday-{{ $day }}">
+                    <h2 class="mb-1.5 px-1 text-xs font-semibold uppercase tracking-wider text-muted">{{ \App\Support\Month::dayLabel(\Carbon\CarbonImmutable::parse($day)) }}</h2>
+                    <x-ui.card class="divide-y divide-line overflow-hidden">
+                        @foreach ($rows as $row)
+                            <div wire:key="it-{{ $row['id'] }}"><x-ui.entry-row :row="$row" :show-pay="false" /></div>
+                        @endforeach
+                    </x-ui.card>
+                </section>
+            @empty
+                @if ($activeFilters)
+                    <x-ui.card>
+                        <x-ui.empty-state icon="funnel" title="Nada encontrado" description="Tente ajustar os filtros." />
+                    </x-ui.card>
+                @else
+                    <x-ui.card>
+                        <x-ui.empty-state icon="credit-card" title="Nenhuma compra nesta fatura">
+                            <x-ui.button type="button" x-on:click="$dispatch('open-sheet', 'entry-form'); $dispatch('open-entry', { kind: 'card', card: '{{ $card->id }}' })">
+                                @svg('heroicon-o-plus', 'size-5') Lançar compra
+                            </x-ui.button>
+                        </x-ui.empty-state>
+                    </x-ui.card>
+                @endif
+            @endforelse
+        </div>
     </div>
+
+    {{-- Filtros --}}
+    <x-ui.bottom-sheet name="invoice-filters" title="Filtros">
+        <div class="space-y-4">
+            <x-ui.input name="search" wire:model.live.debounce.400ms="search" placeholder="Buscar pela descrição" type="search" aria-label="Buscar" />
+            <x-ui.select label="Tipo" name="type" wire:model.live="type" :options="['expense' => 'Compras', 'income' => 'Estornos e créditos']" placeholder="Todos" />
+            <x-ui.select label="Parcelamento" name="installment" wire:model.live="installment" :options="['single' => 'À vista', 'installment' => 'Parceladas']" placeholder="Todas" />
+            <div>
+                <label for="if-category" class="mb-1.5 block text-sm font-medium">Categoria</label>
+                <div class="relative">
+                    <select id="if-category" wire:model.live="category" class="block w-full appearance-none rounded-xl border border-line bg-card py-3 pl-4 pr-10 outline-none focus:border-brand">
+                        <option value="">Todas</option>
+                        @foreach ($categories->groupBy('type') as $catType => $roots)
+                            <optgroup label="{{ \App\Models\Category::TYPES[$catType] }}">
+                                @foreach ($roots as $root)
+                                    <option value="{{ $root->id }}">{{ $root->name }}</option>
+                                    @foreach ($root->children as $child)
+                                        <option value="{{ $child->id }}">&nbsp;&nbsp;↳ {{ $child->name }}</option>
+                                    @endforeach
+                                @endforeach
+                            </optgroup>
+                        @endforeach
+                    </select>
+                    @svg('heroicon-m-chevron-up-down', 'pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted')
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3 pt-1">
+                <x-ui.button type="button" variant="secondary" wire:click="clearFilters">Limpar</x-ui.button>
+                <x-ui.button type="button" x-on:click="close()">Ver resultados</x-ui.button>
+            </div>
+        </div>
+    </x-ui.bottom-sheet>
 
     {{-- Pagar fatura --}}
     <x-ui.bottom-sheet name="pay-invoice" title="Pagar fatura">
