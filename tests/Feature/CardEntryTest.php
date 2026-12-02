@@ -94,6 +94,47 @@ it('paga a fatura pela tela e desfaz', function () {
     expect($this->account->fresh()->balance())->toBe(500000);
 });
 
+it('filtra os lançamentos da fatura por busca, tipo, categoria e parcelamento', function () {
+    $service = app(InvoiceService::class);
+    $transport = Category::create(['type' => 'expense', 'name' => 'Transporte', 'icon' => 'truck', 'color' => '#0284c7']);
+    $snacks = Category::create(['type' => 'expense', 'name' => 'Lanches', 'icon' => 'cake', 'color' => '#ea580c', 'parent_id' => $this->food->id]);
+    // Todas na fatura que vence em 10/12
+    $service->createPurchase($this->card, 'Mercado', $this->food->id, CarbonImmutable::parse('2026-11-05'), 10000);
+    $service->createPurchase($this->card, 'Padaria', $snacks->id, CarbonImmutable::parse('2026-11-06'), 2000);
+    $service->createPurchase($this->card, 'Uber', $transport->id, CarbonImmutable::parse('2026-11-07'), 3000);
+    $service->createPurchase($this->card, 'Geladeira', null, CarbonImmutable::parse('2026-11-08'), 300000, 10);
+    $service->createPurchase($this->card, 'Estorno loja', null, CarbonImmutable::parse('2026-11-09'), 500, isRefund: true);
+
+    $page = Livewire::test(InvoicePage::class, ['card' => $this->card])->set('month', '2026-12')
+        ->assertSee('Mercado')->assertSee('Uber')->assertSee('Geladeira')->assertSee('Estorno loja');
+
+    // Categoria inclui subcategorias
+    $page->set('category', (string) $this->food->id)
+        ->assertSee('Mercado')->assertSee('Padaria')->assertDontSee('Uber')->assertSee('1 filtro ativo')->assertSee('R$ 120,00');
+
+    $page->call('clearFilters')->set('search', 'uber')->assertSee('Uber')->assertDontSee('Mercado');
+    $page->call('clearFilters')->set('type', 'income')->assertSee('Estorno loja')->assertDontSee('Mercado');
+    $page->call('clearFilters')->set('installment', 'installment')->assertSee('Geladeira')->assertDontSee('Mercado');
+    $page->call('clearFilters')->set('installment', 'single')->assertDontSee('Geladeira')->assertSee('Mercado');
+    $page->call('clearFilters')->set('search', 'nada disso')->assertSee('Nada encontrado');
+
+    // O resumo da fatura não muda com os filtros
+    $page->call('clearFilters')->set('search', 'uber')->assertSee('R$ 445,00');
+});
+
+it('ordem da fatura alterna e fica salva', function () {
+    $service = app(InvoiceService::class);
+    $service->createPurchase($this->card, 'Primeira', null, CarbonImmutable::parse('2026-11-05'), 1000);
+    $service->createPurchase($this->card, 'Segunda', null, CarbonImmutable::parse('2026-11-06'), 1000);
+
+    Livewire::test(InvoicePage::class, ['card' => $this->card])->set('month', '2026-12')
+        ->assertSeeInOrder(['Segunda', 'Primeira'])
+        ->call('toggleOrder')->assertSeeInOrder(['Primeira', 'Segunda']);
+
+    expect(auth()->user()->fresh()->setting('invoice_order'))->toBe('asc');
+    Livewire::test(InvoicePage::class, ['card' => $this->card])->set('month', '2026-12')->assertSet('order', 'asc');
+});
+
 it('extrato mostra a fatura como uma linha no mês do vencimento (como no Organizze)', function () {
     $service = app(InvoiceService::class);
     $service->createPurchase($this->card, 'Farmácia', null, CarbonImmutable::parse('2026-11-05'), 3000); // fatura vence 10/12

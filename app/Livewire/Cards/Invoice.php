@@ -3,6 +3,7 @@
 namespace App\Livewire\Cards;
 
 use App\Models\Account;
+use App\Models\Category;
 use App\Models\CreditCard;
 use App\Models\InvoicePayment;
 use App\Models\Transaction;
@@ -25,6 +26,21 @@ class Invoice extends Component
     #[Url(as: 'mes', except: '')]
     public string $month = '';
 
+    #[Url(as: 'tipo', except: '')]
+    public string $type = ''; // '' | expense (compras) | income (estornos/créditos)
+
+    #[Url(as: 'categoria', except: '')]
+    public string $category = '';
+
+    #[Url(as: 'parcela', except: '')]
+    public string $installment = ''; // '' | single (à vista) | installment (parceladas)
+
+    #[Url(as: 'busca', except: '')]
+    public string $search = '';
+
+    /** Ordem da lista: desc (mais recentes primeiro — padrão) | asc. Salva nas preferências do usuário. */
+    public string $order = 'desc';
+
     // Pagamento
     public int $pay_amount = 0;
 
@@ -37,6 +53,7 @@ class Invoice extends Component
     public function mount(CreditCard $card, InvoiceService $invoices): void
     {
         $this->cardId = $card->id;
+        $this->order = Auth::user()?->setting('invoice_order') === 'asc' ? 'asc' : 'desc';
 
         if (! preg_match('/^\d{4}-\d{2}$/', $this->month)) {
             $this->month = $invoices->currentInvoice($card)->reference_month;
@@ -51,6 +68,17 @@ class Invoice extends Component
     public function nextMonth(): void
     {
         $this->month = Month::key(Month::parse($this->month)->addMonth());
+    }
+
+    public function toggleOrder(): void
+    {
+        $this->order = $this->order === 'asc' ? 'desc' : 'asc';
+        Auth::user()?->updateSetting('invoice_order', $this->order);
+    }
+
+    public function clearFilters(): void
+    {
+        $this->reset('type', 'category', 'installment', 'search');
     }
 
     #[On('entry-saved')]
@@ -100,8 +128,16 @@ class Invoice extends Component
         $invoice = $invoices->byReference($card, $this->month);
         $summary = $invoices->summary($invoice);
 
+        $search = trim($this->search);
+        $categoryIds = $this->categoryIds();
+
         $rows = Transaction::query()->where('invoice_id', $invoice->id)->with('category')
-            ->orderByDesc('date')->orderByDesc('id')->get()
+            ->when(in_array($this->type, ['income', 'expense'], true), fn ($q) => $q->where('type', $this->type))
+            ->when($categoryIds, fn ($q) => $q->whereIn('category_id', $categoryIds))
+            ->when($this->installment === 'single', fn ($q) => $q->whereNull('installment_plan_id'))
+            ->when($this->installment === 'installment', fn ($q) => $q->whereNotNull('installment_plan_id'))
+            ->when($search !== '', fn ($q) => $q->where('description', 'like', '%'.$search.'%'))
+            ->orderBy('date', $this->order)->orderBy('id', $this->order)->get()
             ->map(fn (Transaction $t) => [
                 'kind' => 'transaction',
                 'id' => $t->id,
@@ -117,6 +153,8 @@ class Invoice extends Component
                 'type' => $t->type,
             ]);
 
+        $activeFilters = collect([$this->type, $this->category, $this->installment, $this->search])->filter()->count();
+
         return view('livewire.cards.invoice', [
             'card' => $card,
             'invoice' => $invoice,
@@ -125,7 +163,23 @@ class Invoice extends Component
             'payments' => $invoice->payments()->with('account')->get(),
             'accounts' => Account::query()->active()->ordered()->pluck('name', 'id')->all(),
             'used' => $card->usedLimit(),
+            'activeFilters' => $activeFilters,
+            'filteredTotal' => (int) $rows->sum('amount'),
+            'filteredCount' => $rows->count(),
+            'categories' => Category::query()->roots()->with('children')->orderBy('type')->orderBy('sort_order')->get(),
         ])->title($card->name.' · Fatura');
+    }
+
+    /** @return list<int> categoria escolhida + subcategorias */
+    private function categoryIds(): array
+    {
+        if ($this->category === '') {
+            return [];
+        }
+
+        $id = (int) $this->category;
+
+        return Category::query()->where('id', $id)->orWhere('parent_id', $id)->pluck('id')->all();
     }
 
     private function card(): CreditCard
