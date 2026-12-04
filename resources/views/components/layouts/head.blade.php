@@ -16,7 +16,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="{{ config('app.name') }}">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+{{-- "default": barra de status sólida, sem a página por baixo (com "black-translucent" o iOS desenhava um blur em cima do cabeçalho) --}}
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="format-detection" content="telephone=no">
 
 {{-- Aplica o tema antes da primeira pintura (evita "flash" branco no tema escuro) --}}
