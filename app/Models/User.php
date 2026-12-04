@@ -121,9 +121,13 @@ class User extends Authenticatable
         return in_array($theme, self::THEMES, true) ? $theme : 'system';
     }
 
+    /**
+     * URL relativa (/storage/...): não depende do APP_URL, então a foto carrega
+     * no mesmo host/protocolo da página (o PWA do iOS não exibia a absoluta).
+     */
     public function avatarUrl(): ?string
     {
-        return $this->avatar_path ? Storage::disk('public')->url($this->avatar_path) : null;
+        return $this->avatar_path ? '/storage/'.ltrim($this->avatar_path, '/') : null;
     }
 
     public function initials(): string
