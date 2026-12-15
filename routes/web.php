@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\ChangeTemporaryPasswordController;
 use App\Http\Controllers\ExportController;
 use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Controllers\ServiceWorkerController;
@@ -28,6 +29,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/planejamento', Planning::class)->name('planning');
     Route::get('/mais', More::class)->name('more');
     Route::get('/perfil', Profile::class)->name('profile');
+    Route::get('/criar-senha', [ChangeTemporaryPasswordController::class, 'show'])->name('password.change');
+    Route::post('/criar-senha', [ChangeTemporaryPasswordController::class, 'update'])->name('password.change.update');
 
     Route::get('/contas', Accounts\Index::class)->name('accounts');
     Route::get('/cartoes', Cards\Index::class)->name('cards');

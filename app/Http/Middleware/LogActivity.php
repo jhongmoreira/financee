@@ -31,6 +31,7 @@ class LogActivity
         'investments.asset' => 'Ativo de investimento', 'reports' => 'Relatórios', 'notifications' => 'Notificações',
         'export.csv' => 'Exportou lançamentos (CSV)', 'export.pdf' => 'Exportou relatório (PDF)', 'export.backup' => 'Baixou o backup (JSON)',
         'admin.users' => 'Administração: usuários', 'admin.activity' => 'Administração: histórico',
+        'password.change' => 'Troca de senha obrigatória',
     ];
 
     public function __construct(private ActivityLogger $logger) {}

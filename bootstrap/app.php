@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\EnsurePasswordIsChanged;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\LogActivity;
 use App\Http\Middleware\SecurityHeaders;
@@ -15,7 +16,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->append(SecurityHeaders::class);
-        $middleware->web(append: [EnsureUserIsActive::class, LogActivity::class]);
+        $middleware->web(append: [EnsureUserIsActive::class, EnsurePasswordIsChanged::class, LogActivity::class]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

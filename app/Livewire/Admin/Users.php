@@ -4,11 +4,14 @@ namespace App\Livewire\Admin;
 
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\DefaultUserData;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
@@ -23,6 +26,79 @@ class Users extends Component
     public ?int $deleting = null;
 
     public string $confirmEmail = '';
+
+    public string $newName = '';
+
+    public string $newEmail = '';
+
+    public bool $newIsAdmin = false;
+
+    /** @var array{name: string, email: string, password: string}|null Senha temporária recém-gerada, mostrada uma única vez */
+    public ?array $issued = null;
+
+    /** Reforço além da rota: toda ação (inclusive as chamadas do Livewire) exige administrador. */
+    public function boot(): void
+    {
+        abort_unless(Auth::user()?->can('admin'), 403);
+    }
+
+    public function openCreate(): void
+    {
+        $this->reset('newName', 'newEmail', 'newIsAdmin');
+        $this->resetValidation();
+        $this->dispatch('open-sheet', 'create-user');
+    }
+
+    /** Cadastra a conta com senha temporária; no primeiro acesso a pessoa escolhe a dela. */
+    public function createUser(DefaultUserData $defaults, ActivityLogger $logger): void
+    {
+        $this->newEmail = mb_strtolower(trim($this->newEmail));
+        $this->newName = trim($this->newName);
+        $this->validate([
+            'newName' => ['required', 'string', 'max:255'],
+            'newEmail' => ['required', 'string', 'email', 'max:255', Rule::unique(User::class, 'email')],
+        ], [
+            'newEmail.unique' => 'Já existe uma conta com este e-mail.',
+        ], ['newName' => 'nome', 'newEmail' => 'e-mail']);
+
+        $password = User::temporaryPassword();
+        $user = DB::transaction(function () use ($password, $defaults) {
+            $user = User::query()->create([
+                'name' => $this->newName,
+                'email' => $this->newEmail,
+                'password' => $password,
+                'is_admin' => $this->newIsAdmin,
+                'must_change_password' => true,
+            ]);
+            // categorias padrão e a "Carteira", sem encher o histórico do administrador
+            Model::withoutEvents(fn () => $defaults->createFor($user));
+
+            return $user;
+        });
+        $logger->log('admin', 'Cadastrou a conta de '.$user->email.($user->is_admin ? ' (administrador)' : ''));
+
+        $this->issued = ['name' => $user->name, 'email' => $user->email, 'password' => $password];
+        $this->dispatch('close-sheet', 'create-user');
+        $this->dispatch('open-sheet', 'temp-password');
+    }
+
+    /** Nova senha temporária para outra conta (a atual deixa de valer e sai dos aparelhos). */
+    public function issueTemporaryPassword(int $id, ActivityLogger $logger): void
+    {
+        $user = $this->other($id);
+        $password = User::temporaryPassword();
+        $user->forceFill(['password' => $password, 'must_change_password' => true])->save();
+        DB::table('sessions')->where('user_id', $user->id)->delete();
+        $logger->log('admin', 'Gerou uma senha temporária para '.$user->email);
+
+        $this->issued = ['name' => $user->name, 'email' => $user->email, 'password' => $password];
+        $this->dispatch('open-sheet', 'temp-password');
+    }
+
+    public function forgetIssued(): void
+    {
+        $this->issued = null;
+    }
 
     public function toggleActive(int $id, ActivityLogger $logger): void
     {
