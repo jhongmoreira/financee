@@ -11,6 +11,7 @@ use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
@@ -220,4 +221,67 @@ it('o comando cria o administrador com senha temporária e os dados iniciais', f
     $hash = $admin->password;
     $this->artisan('app:create-admin', ['email' => 'chefe@exemplo.com'])->assertSuccessful();
     expect($admin->refresh()->password)->toBe($hash);
+});
+
+// ---------------------------------------------------------------- cadastro com senha temporária
+
+it('o administrador cadastra um usuário com senha temporária', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+    $this->actingAs($admin);
+
+    $component = Livewire::test(Users::class)
+        ->set('newName', 'Maria Souza')
+        ->set('newEmail', ' Maria@Exemplo.com ')
+        ->call('createUser')
+        ->assertHasNoErrors();
+
+    $password = $component->get('issued')['password'];
+    expect($password)->toMatch('/^[a-z2-9]{4}-[a-z2-9]{4}$/');
+
+    $maria = User::query()->where('email', 'maria@exemplo.com')->firstOrFail();
+    expect($maria->must_change_password)->toBeTrue()
+        ->and($maria->is_admin)->toBeFalse()
+        ->and(Hash::check($password, $maria->password))->toBeTrue()
+        ->and(Category::withoutGlobalScopes()->where('user_id', $maria->id)->exists())->toBeTrue()
+        ->and(Account::withoutGlobalScopes()->where('user_id', $maria->id)->count())->toBe(1)
+        ->and(ActivityLog::query()->where('user_id', $admin->id)->where('event', 'admin')->value('description'))->toContain('Cadastrou a conta de maria@exemplo.com')
+        ->and(ActivityLog::query()->where('user_id', $admin->id)->where('event', 'created')->exists())->toBeFalse();
+
+    Livewire::test(Users::class)->set('newName', 'Outra')->set('newEmail', 'maria@exemplo.com')->call('createUser')->assertHasErrors('newEmail');
+    $this->actingAs(User::factory()->create());
+    Livewire::test(Users::class)->assertForbidden();
+});
+
+it('no primeiro acesso exige trocar a senha temporária', function () {
+    $user = User::factory()->create(['password' => 'abcd-2345', 'must_change_password' => true]);
+
+    $this->post('/login', ['email' => $user->email, 'password' => 'abcd-2345'])->assertRedirect('/');
+    $this->get('/')->assertRedirect(route('password.change'));
+    $this->get(route('transactions'))->assertRedirect(route('password.change'));
+    $this->get(route('password.change'))->assertOk()->assertSee('Escolha agora a sua senha');
+
+    $this->post(route('password.change.update'), ['password' => 'abcd-2345', 'password_confirmation' => 'abcd-2345'])->assertSessionHasErrors('password');
+    $this->post(route('password.change.update'), ['password' => 'curta', 'password_confirmation' => 'curta'])->assertSessionHasErrors('password');
+    $this->post(route('password.change.update'), ['password' => 'minhasenha1', 'password_confirmation' => 'minhasenha1'])->assertRedirect(route('home'));
+
+    $user->refresh();
+    expect($user->must_change_password)->toBeFalse()->and(Hash::check('minhasenha1', $user->password))->toBeTrue();
+    $this->get('/')->assertOk();
+    $this->get(route('password.change'))->assertRedirect(route('home'));
+});
+
+it('gera nova senha temporária para outra conta e derruba as sessões', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+    $other = User::factory()->create();
+    DB::table('sessions')->insert(['id' => 'abc', 'user_id' => $other->id, 'payload' => '', 'last_activity' => time()]);
+
+    $this->actingAs($admin);
+    $password = Livewire::test(Users::class)->call('issueTemporaryPassword', $other->id)->get('issued')['password'];
+
+    $other->refresh();
+    expect($other->must_change_password)->toBeTrue()
+        ->and(Hash::check($password, $other->password))->toBeTrue()
+        ->and(DB::table('sessions')->where('user_id', $other->id)->exists())->toBeFalse();
+
+    Livewire::test(Users::class)->call('issueTemporaryPassword', $admin->id)->assertStatus(422);
 });
