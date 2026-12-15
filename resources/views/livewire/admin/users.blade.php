@@ -72,13 +72,32 @@
             @php
                 $shareText = "Olá, {$issued['name']}! Sua conta no Financee está pronta.\n\nAcesse: ".url('/')."\nE-mail: {$issued['email']}\nSenha temporária: {$issued['password']}\n\nNo primeiro acesso você vai criar a sua própria senha.";
             @endphp
-            <div class="space-y-4" x-data="{ copied: null, copy(text, what) { navigator.clipboard.writeText(text).then(() => { this.copied = what; setTimeout(() => this.copied = null, 2000) }) } }">
+            <div class="space-y-4" x-data="{
+                    copied: null,
+                    async copy(text, what) {
+                        try {
+                            await navigator.clipboard.writeText(text);
+                        } catch (e) {
+                            // sem Clipboard API (http, navegador antigo): copia por um campo temporário
+                            const area = Object.assign(document.createElement('textarea'), { value: text });
+                            area.setAttribute('readonly', '');
+                            area.style.cssText = 'position:fixed;opacity:0';
+                            document.body.appendChild(area);
+                            area.select();
+                            document.execCommand('copy');
+                            area.remove();
+                        }
+                        this.copied = what;
+                        setTimeout(() => this.copied = null, 2000);
+                    },
+                }">
                 <p class="text-sm">Conta de <strong>{{ $issued['name'] }}</strong> ({{ $issued['email'] }}). Anote ou envie agora: <strong>a senha não aparece de novo</strong>.</p>
                 <div class="flex items-center justify-between gap-3 rounded-xl border border-line bg-card px-4 py-3">
                     <span class="font-mono text-2xl font-semibold tracking-wider select-all">{{ $issued['password'] }}</span>
                     <button type="button" x-on:click="copy(@js($issued['password']), 'password')" class="tap rounded-full border border-line px-3 py-1.5 text-sm font-medium hover:bg-card-hover" x-text="copied === 'password' ? 'Copiada!' : 'Copiar'">Copiar</button>
                 </div>
-                <x-ui.button type="button" variant="secondary" class="w-full" x-on:click="copy(@js($shareText), 'message')"><span x-text="copied === 'message' ? 'Mensagem copiada!' : 'Copiar mensagem com o acesso'">Copiar mensagem com o acesso</span></x-ui.button>
+                {{-- botão comum: o Blade não processa @js dentro de atributos de componente --}}
+                <button type="button" x-on:click="copy(@js($shareText), 'message')" class="tap inline-flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-card px-5 py-3 font-semibold text-ink hover:bg-card-hover" x-text="copied === 'message' ? 'Mensagem copiada!' : 'Copiar mensagem com o acesso'">Copiar mensagem com o acesso</button>
                 <x-ui.button type="button" class="w-full" x-on:click="$wire.forgetIssued(); $dispatch('close-sheet', 'temp-password')">Pronto</x-ui.button>
             </div>
         @endif
