@@ -17,6 +17,7 @@ use NotificationChannels\WebPush\HasPushSubscriptions;
  * @property array<string, mixed>|null $settings
  * @property bool $is_admin
  * @property bool $is_active
+ * @property bool $must_change_password
  */
 class User extends Authenticatable
 {
@@ -46,6 +47,7 @@ class User extends Authenticatable
         'settings' => null,
         'is_admin' => false,
         'is_active' => true,
+        'must_change_password' => false,
     ];
 
     protected $fillable = [
@@ -56,6 +58,7 @@ class User extends Authenticatable
         'settings',
         'is_admin',
         'is_active',
+        'must_change_password',
     ];
 
     protected $hidden = [
@@ -71,6 +74,7 @@ class User extends Authenticatable
             'settings' => 'array',
             'is_admin' => 'boolean',
             'is_active' => 'boolean',
+            'must_change_password' => 'boolean',
         ];
     }
 
@@ -84,6 +88,15 @@ class User extends Authenticatable
                 app(ActivityLogger::class)->log('profile_updated', 'Alterou o perfil: '.implode(', ', array_map(fn ($f) => $labels[$f], $fields)), $user);
             }
         });
+    }
+
+    /** Senha temporária simples de ditar/digitar (sem 0/o, 1/l/i): ex. "k7mp-q4xa". */
+    public static function temporaryPassword(): string
+    {
+        $chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+        $pick = fn () => $chars[random_int(0, strlen($chars) - 1)];
+
+        return implode('', array_map(fn () => $pick(), range(1, 4))).'-'.implode('', array_map(fn () => $pick(), range(1, 4)));
     }
 
     public function isAdmin(): bool
