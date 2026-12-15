@@ -285,3 +285,13 @@ it('gera nova senha temporária para outra conta e derruba as sessões', functio
 
     Livewire::test(Users::class)->call('issueTemporaryPassword', $admin->id)->assertStatus(422);
 });
+
+it('mostra a senha temporária com os botões de copiar funcionando', function () {
+    $this->actingAs(User::factory()->create(['is_admin' => true]));
+
+    $html = Livewire::test(Users::class)->set('newName', 'Ana')->set('newEmail', 'ana@exemplo.com')->call('createUser')->html();
+
+    expect($html)->not->toContain('@js(')
+        ->and($html)->toMatch('/copy\(.*Ana! Sua conta no Financee.*message/')
+        ->and($html)->toContain('E-mail: ana@exemplo.com');
+});
