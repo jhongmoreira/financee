@@ -8,6 +8,7 @@ use App\Livewire\Accounts;
 use App\Livewire\Admin;
 use App\Livewire\Cards;
 use App\Livewire\Categories;
+use App\Livewire\CustomizeHome;
 use App\Livewire\Home;
 use App\Livewire\Investments;
 use App\Livewire\More;
@@ -25,6 +26,7 @@ Route::view('/offline', 'offline')->name('offline');
 
 Route::middleware('auth')->group(function () {
     Route::get('/', Home::class)->name('home');
+    Route::get('/customizar-inicio', CustomizeHome::class)->name('home.customize');
     Route::get('/lancamentos', Transactions\Index::class)->name('transactions');
     Route::get('/planejamento', Planning::class)->name('planning');
     Route::get('/mais', More::class)->name('more');
