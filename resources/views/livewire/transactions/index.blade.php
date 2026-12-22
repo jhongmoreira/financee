@@ -4,6 +4,12 @@
     <x-ui.app-bar title="Lançamentos" large>
         <x-slot:actions>
             <x-ui.privacy-toggle />
+            @if ($selectedAccount)
+                <button type="button" wire:click="openAdjustBalance" class="tap rounded-full p-2 text-muted hover:bg-card"
+                        aria-label="Ajustar saldo" title="Ajustar saldo">
+                    @svg('heroicon-o-scale', 'size-6')
+                </button>
+            @endif
             <button type="button" wire:click="toggleOrder" class="tap rounded-full p-2 text-muted hover:bg-card"
                     aria-label="{{ $order === 'asc' ? 'Mostrar mais recentes primeiro' : 'Mostrar em ordem do início do mês' }}"
                     title="{{ $order === 'asc' ? 'Ordem: do início do mês' : 'Ordem: mais recentes primeiro' }}">
@@ -102,4 +108,19 @@
             </div>
         </div>
     </x-ui.bottom-sheet>
+
+    {{-- Ajuste rápido de saldo --}}
+    @if ($selectedAccount)
+        <x-ui.bottom-sheet name="adjust-balance" title="Ajustar saldo">
+            <form wire:submit="adjustBalance" class="space-y-4">
+                <div class="rounded-xl bg-canvas px-4 py-3 text-sm">
+                    <p class="font-medium">{{ $selectedAccount->name }}</p>
+                    <p class="text-muted">Saldo no app: {{ \App\Support\Money::format($selectedAccount->balance()) }}</p>
+                </div>
+                <x-ui.money-input label="Saldo real no banco" name="real_balance" wire:model="real_balance" allow-negative
+                    hint="Criaremos um lançamento de ajuste com a diferença." />
+                <x-ui.button class="w-full">Ajustar</x-ui.button>
+            </form>
+        </x-ui.bottom-sheet>
+    @endif
 </div>

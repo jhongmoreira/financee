@@ -131,3 +131,36 @@ it('card da Início alterna entre saldo geral e patrimônio total (contas fora d
     // lembra da escolha
     Livewire::test(Home::class)->assertSet('balanceView', 'patrimonio');
 });
+
+it('permite ajuste rápido de saldo quando uma conta está filtrada em Lançamentos', function () {
+    Transaction::factory()->create(['account_id' => $this->account->id, 'amount' => 2000, 'date' => '2026-11-01', 'paid_at' => '2026-11-01']);
+
+    // Sem filtro de conta, o ícone não aparece
+    Livewire::test(Index::class)
+        ->assertDontSee('aria-label="Ajustar saldo"', false);
+
+    // Com filtro de conta, o ícone aparece e abre o modal com o saldo atual
+    Livewire::test(Index::class)
+        ->set('account', (string) $this->account->id)
+        ->assertSee('aria-label="Ajustar saldo"', false)
+        ->call('openAdjustBalance')
+        ->assertSet('real_balance', 8000)
+        ->assertDispatched('open-sheet', 'adjust-balance')
+        ->call('adjustBalance')
+        ->assertDispatched('close-sheet', 'adjust-balance')
+        ->assertDispatched('toast', message: 'O saldo já estava correto.');
+
+    expect(Transaction::where('is_adjustment', true)->count())->toBe(0);
+
+    Livewire::test(Index::class)
+        ->set('account', (string) $this->account->id)
+        ->call('openAdjustBalance')
+        ->set('real_balance', 12500)
+        ->call('adjustBalance')
+        ->assertDispatched('close-sheet', 'adjust-balance')
+        ->assertDispatched('entry-saved')
+        ->assertDispatched('toast', message: 'Saldo ajustado.');
+
+    expect($this->account->fresh()->balance())->toBe(12500)
+        ->and(Transaction::where('is_adjustment', true)->first())->type->toBe('income')->amount->toBe(4500);
+});
