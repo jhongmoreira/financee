@@ -7,7 +7,7 @@
             @if ($selectedAccount)
                 <button type="button" wire:click="openAdjustBalance" class="tap rounded-full p-2 text-muted hover:bg-card"
                         aria-label="Ajustar saldo" title="Ajustar saldo">
-                    @svg('heroicon-o-scale', 'size-6')
+                    @svg('heroicon-o-arrow-path', 'size-6')
                 </button>
             @endif
             <button type="button" wire:click="toggleOrder" class="tap rounded-full p-2 text-muted hover:bg-card"
