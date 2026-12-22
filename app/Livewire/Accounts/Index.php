@@ -128,6 +128,18 @@ class Index extends Component
 
     public int $real_balance = 0;
 
+    /** Abre o modal rápido de ajuste de saldo (lápis no card da conta). */
+    public function openQuickAdjust(int $id): void
+    {
+        $account = Account::findOrFail($id);
+
+        $this->resetValidation('real_balance');
+        $this->editingId = $account->id;
+        $this->real_balance = $account->balance();
+
+        $this->dispatch('open-sheet', 'quick-adjust-balance');
+    }
+
     /** Cria um lançamento de ajuste para o saldo do app bater com o do banco. */
     public function adjustBalance(): void
     {
@@ -149,6 +161,7 @@ class Index extends Component
         }
 
         $this->dispatch('close-sheet', 'account-form');
+        $this->dispatch('close-sheet', 'quick-adjust-balance');
         $this->dispatch('toast', message: $difference === 0 ? 'O saldo já estava correto.' : 'Saldo ajustado.');
         $this->resetForm();
     }

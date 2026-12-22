@@ -7,10 +7,13 @@ use App\Models\Category;
 use App\Models\InvestmentMovement;
 use App\Models\Invoice;
 use App\Models\InvoicePayment;
+use App\Models\Recurrence;
 use App\Models\Transaction;
 use App\Models\Transfer;
+use App\Services\AccountBalanceService;
 use App\Services\InvoiceService;
 use App\Services\MonthSummary;
+use App\Services\RecurrenceService;
 use App\Support\Money;
 use App\Support\Month;
 use Carbon\CarbonImmutable;
@@ -138,16 +141,56 @@ class Index extends Component
         // re-renderiza
     }
 
-    public function render(MonthSummary $summary): View
+    public function render(MonthSummary $summary, AccountBalanceService $balances, RecurrenceService $recurrences): View
     {
         $month = Month::parse($this->month);
-        $rows = $this->rows($month);
-        $selectedAccount = $this->account !== '' ? Account::find((int) $this->account) : null;
+        $accountId = $this->account !== '' ? (int) $this->account : null;
+        $virtualItems = $recurrences->virtualOccurrencesForMonth($month, $accountId);
+        $rows = $this->rows($month, $virtualItems);
+        $selectedAccount = $accountId !== null ? Account::find($accountId) : null;
+
+        $totals = $summary->totals($month, $accountId);
+
+        $virtualMonthIncome = 0;
+        $virtualMonthExpense = 0;
+        foreach ($virtualItems as $vItem) {
+            $rec = $vItem['recurrence'];
+            if ($rec->type === 'income' && ! $rec->credit_card_id) {
+                $virtualMonthIncome += $rec->amount;
+            } else {
+                $virtualMonthExpense += $rec->amount;
+            }
+        }
+
+        $atEnd = $balances->at($month->endOfMonth());
+        if ($accountId !== null) {
+            $realBalance = $atEnd[$accountId] ?? 0;
+            $virtualCum = $recurrences->virtualTotalsBetween($month->endOfMonth(), [$accountId], false);
+            $projectedBalance = ($balances->projected($month->endOfMonth())[$accountId] ?? 0) + $virtualCum['net'];
+        } else {
+            $includedIds = Account::query()->active()->where('include_in_total', true)->pluck('id')->map(fn ($id) => (int) $id)->all();
+            $realBalance = (int) array_sum(array_map(fn (int $id) => $atEnd[$id] ?? 0, $includedIds));
+            $virtualCum = $recurrences->virtualTotalsBetween($month->endOfMonth(), $includedIds, true);
+            $projectedBalance = $summary->projectedTotal($month) + $virtualCum['net'];
+        }
+
+        $summaryBar = [
+            'income_paid' => $totals['income_paid'],
+            'expense_paid' => $totals['expense_paid'],
+            'real_balance' => $realBalance,
+            'income_expected' => $totals['income'] + $virtualMonthIncome,
+            'expense_expected' => $totals['expense'] + $virtualMonthExpense,
+            'projected_balance' => $projectedBalance,
+        ];
 
         return view('livewire.transactions.index', [
             'monthLabel' => Month::label($month),
+            'prevMonthLabel' => $this->shortMonthLabel($month->subMonthNoOverflow()),
+            'currentMonthLabel' => $this->shortMonthLabel($month),
+            'nextMonthLabel' => $this->shortMonthLabel($month->addMonthNoOverflow()),
             'groups' => $rows->groupBy(fn (array $row): string => $row['day']),
-            'totals' => $summary->totals($month, $this->account !== '' ? (int) $this->account : null),
+            'totals' => $totals,
+            'summaryBar' => $summaryBar,
             'accounts' => Account::query()->ordered()->pluck('name', 'id')->all(),
             'selectedAccount' => $selectedAccount,
             'categories' => Category::query()->roots()->with('children')->orderBy('type')->orderBy('sort_order')->get(),
@@ -155,8 +198,22 @@ class Index extends Component
         ]);
     }
 
-    /** @return Collection<int, Row> */
-    private function rows(CarbonImmutable $month): Collection
+    private function shortMonthLabel(CarbonImmutable $date): string
+    {
+        if ($date->year === today()->year) {
+            return ucfirst($date->locale('pt_BR')->translatedFormat('F'));
+        }
+
+        $abbr = ucfirst(rtrim($date->locale('pt_BR')->translatedFormat('M'), '.'));
+
+        return $abbr.'. '.$date->format('y');
+    }
+
+    /**
+     * @param  Collection<int, array{recurrence: Recurrence, date: CarbonImmutable}>  $virtualItems
+     * @return Collection<int, Row>
+     */
+    private function rows(CarbonImmutable $month, Collection $virtualItems): Collection
     {
         /** @var Collection<int, Row> $rows */
         $rows = collect();
@@ -186,10 +243,8 @@ class Index extends Component
                         'day' => $effective->toDateString(),
                         'description' => $t->description.($t->installmentLabel() ? ' ('.$t->installmentLabel().')' : ''),
                         'subtitle' => collect([
-                            $t->recurrence_id ? 'Fixo' : null,
-                            $t->is_adjustment ? 'Ajuste de saldo' : ($t->isCard() && $t->type === 'income' ? 'Estorno' : $t->category?->name),
                             $t->account->name ?? ($t->creditCard ? 'Cartão '.$t->creditCard->name : null),
-                            $t->isCard() ? 'compra '.$t->date->format('d/m').' · fatura '.$t->invoice?->shortLabel() : null,
+                            $t->isCard() ? 'compra '.$t->date->format('d/m') : null,
                         ])->filter()->implode(' · '),
                         'amount' => $t->signedAmount(),
                         'paid' => $t->isPaid(),
@@ -217,7 +272,7 @@ class Index extends Component
                         'date' => $t->date,
                         'day' => $t->date->toDateString(),
                         'description' => $t->description ?: 'Transferência',
-                        'subtitle' => $t->fromAccount?->name.' → '.$t->toAccount?->name,
+                        'subtitle' => 'de '.$t->fromAccount?->name.' para '.$t->toAccount?->name,
                         'amount' => $sign === 0 ? $t->amount : $sign * $t->amount,
                         'neutral' => $sign === 0,
                         'paid' => $t->isPaid(),
@@ -325,6 +380,41 @@ class Index extends Component
                         'href' => route('investments.asset', $m->asset_id),
                     ]);
                 });
+        }
+
+        // Fixos virtuais para meses além do horizonte materializado (sem gravar no banco)
+        if ($this->type !== 'transfer' && $this->status !== 'paid') {
+            $categoryIds = $this->categoryIds();
+            foreach ($virtualItems as $idx => $vItem) {
+                $rec = $vItem['recurrence'];
+                $date = $vItem['date'];
+                if ($this->type !== '' && $rec->type !== $this->type) {
+                    continue;
+                }
+                if ($categoryIds !== [] && ! in_array($rec->category_id, $categoryIds, true)) {
+                    continue;
+                }
+                if ($search !== '' && ! str_contains(mb_strtolower($rec->description), mb_strtolower($search))) {
+                    continue;
+                }
+                $rows->push([
+                    'kind' => 'virtual',
+                    'id' => 900000000 + $idx,
+                    'date' => $date,
+                    'day' => $date->toDateString(),
+                    'description' => $rec->description,
+                    'subtitle' => collect([
+                        'Fixo',
+                        $rec->account->name ?? ($rec->creditCard ? 'Cartão '.$rec->creditCard->name : null),
+                    ])->filter()->implode(' · '),
+                    'amount' => $rec->type === 'income' && ! $rec->credit_card_id ? $rec->amount : -$rec->amount,
+                    'paid' => false,
+                    'overdue' => false,
+                    'icon' => $rec->category->icon ?? ($rec->credit_card_id ? 'credit-card' : 'arrow-path'),
+                    'color' => $rec->category->color ?? '#6b7280',
+                    'type' => $rec->type,
+                ]);
+            }
         }
 
         // Por data; dentro do mesmo dia, na ordem em que foram lançados

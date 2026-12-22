@@ -2,7 +2,7 @@
     <x-ui.app-bar title="Histórico" :back="route('admin.users')" />
 
     <div class="mx-auto max-w-3xl space-y-4 px-4 pt-2">
-        <x-ui.card class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2">
+        <x-ui.card class="grid grid-cols-1 gap-3 overflow-hidden p-4 sm:grid-cols-2">
             <x-ui.select label="Usuário" name="usuario" wire:model.live="usuario" placeholder="Todos" :options="$users->pluck('name', 'id')->all()" />
             <x-ui.select label="Tipo" name="tipo" wire:model.live="tipo" placeholder="Tudo" :options="collect(\App\Models\ActivityLog::GROUPS)->map(fn ($g) => $g[0])->all()" />
             <x-ui.input label="De" name="de" type="date" wire:model.live="de" />
