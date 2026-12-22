@@ -98,14 +98,20 @@ it('encerrar remove só os pendentes futuros', function () {
         ->and($r->fresh()->end_date->toDateString())->toBe('2026-11-14');
 });
 
-it('assinatura no cartão gera até o fim do ano seguinte e só ocupa limite a partir da cobrança', function () {
+it('assinatura no cartão gera até o fim do ano seguinte e ocupa limite mês a mês na fatura aberta', function () {
     $card = CreditCard::create(['name' => 'C', 'brand' => 'visa', 'limit' => 100000, 'closing_day' => 3, 'due_day' => 10, 'color' => '#7c3aed']);
     $r = recurrence(['credit_card_id' => $card->id, 'account_id' => null, 'amount' => 3990, 'start_date' => '2026-11-05']);
     $this->service->generate($r);
 
+    // Hoje = 15/11, fechamento = dia 3 -> fatura aberta = 2026-12 (05/11 está na fatura aberta; futuras não entram)
     expect(Transaction::where('recurrence_id', $r->id)->count())->toBe(14) // nov/26 .. dez/27
         ->and(Transaction::where('recurrence_id', $r->id)->whereNull('invoice_id')->count())->toBe(0)
-        ->and($card->usedLimit())->toBe(3990); // só a de 05/11 (já cobrada)
+        ->and($card->usedLimit())->toBe(3990);
+
+    // Assinatura ainda não cobrada mas já dentro da fatura aberta (28/11 vence 10/12) também ocupa o limite
+    $openRec = recurrence(['credit_card_id' => $card->id, 'account_id' => null, 'amount' => 2500, 'start_date' => '2026-11-28']);
+    $this->service->generate($openRec);
+    expect($card->fresh()->usedLimit())->toBe(3990 + 2500);
 });
 
 it('fixo no cartão começando no futuro aparece na fatura certa', function () {
