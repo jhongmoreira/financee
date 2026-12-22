@@ -207,7 +207,7 @@ class NotificationService
         return (int) $this->sendOnce($user, 'forecast:'.$today->format('o-W'), new FinanceAlert(
             'Atenção: saldo previsto negativo',
             'Em '.mb_strtolower($negative['label']).' o saldo previsto fica em '.Money::format($negative['end']).'.',
-            route('planning', ['aba' => 'previsao'], false), 'exclamation-triangle', 'forecast',
+            route('transactions', [], false), 'exclamation-triangle', 'forecast',
         ));
     }
 

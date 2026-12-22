@@ -8,71 +8,106 @@
         </x-slot:actions>
     </x-ui.app-bar>
 
-    <div class="space-y-5 pt-2">
-        <div class="px-4">
-            <x-ui.card class="p-4">
-                <p class="text-sm text-muted">Saldo total das contas</p>
-                <x-ui.money :value="$this->total" @class(['mt-1 block text-2xl font-bold', 'text-expense' => $this->total < 0]) />
+    <div class="space-y-4 px-4 pt-2">
+        @if ($this->accounts->isEmpty())
+            <x-ui.card>
+                <x-ui.empty-state icon="building-library" title="Nenhuma conta cadastrada" description="Cadastre suas contas bancárias, poupança e carteira.">
+                    <x-ui.button type="button" wire:click="create">@svg('heroicon-o-plus', 'size-5') Nova conta</x-ui.button>
+                </x-ui.empty-state>
             </x-ui.card>
-        </div>
-
-        <x-ui.section>
-            @if ($this->accounts->isEmpty())
-                <x-ui.card>
-                    <x-ui.empty-state icon="building-library" title="Nenhuma conta cadastrada" description="Cadastre suas contas bancárias, poupança e carteira.">
-                        <x-ui.button type="button" wire:click="create">@svg('heroicon-o-plus', 'size-5') Nova conta</x-ui.button>
-                    </x-ui.empty-state>
-                </x-ui.card>
-            @else
-                <x-ui.card class="divide-y divide-line overflow-hidden">
-                    @foreach ($this->accounts as $account)
-                        <button type="button" wire:key="acc-{{ $account->id }}" @if (! $reordering) wire:click="edit({{ $account->id }})" @endif
-                                @class(['tap flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-card-hover', 'opacity-60' => $account->archived_at])>
+        @else
+            <div class="space-y-3">
+                @foreach ($this->accounts as $account)
+                    @php
+                        $accBalance = $account->balance();
+                    @endphp
+                    <x-ui.card wire:key="acc-{{ $account->id }}" @class(['overflow-hidden', 'opacity-60' => $account->archived_at])>
+                        <button type="button" @if (! $reordering) wire:click="edit({{ $account->id }})" @endif
+                                class="tap flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-card-hover">
                             @if ($account->institution && $account->institution->type !== 'other')
-                                <x-ui.badge-avatar :color="$account->color" :text="$account->institution->short" class="size-10" />
+                                <x-ui.badge-avatar :color="$account->color" :text="$account->institution->short" class="size-10 shrink-0" />
                             @else
-                                <x-ui.badge-avatar :color="$account->color" :icon="$account->typeIcon()" class="size-10" />
+                                <x-ui.badge-avatar :color="$account->color" :icon="$account->typeIcon()" class="size-10 shrink-0" />
                             @endif
-                            <span class="min-w-0 flex-1">
-                                <span class="block truncate font-medium">{{ $account->name }}</span>
-                                <span class="block truncate text-sm text-muted">
+                            <span class="min-w-0 flex-1 leading-tight">
+                                <span class="block truncate font-semibold text-ink">{{ $account->name }}</span>
+                                <span class="mt-0.5 block truncate text-xs text-muted">
                                     {{ $account->typeLabel() }}
                                     @if ($account->category) · {{ $account->category->name }} @endif
                                     @if ($account->archived_at) · Arquivada @elseif (! $account->include_in_total) · Fora do total @endif
                                 </span>
                             </span>
                             @if ($reordering && ! $account->archived_at)
-                                <span class="flex flex-col" x-on:click.stop>
-                                    <span role="button" wire:click="move({{ $account->id }}, -1)" class="tap rounded p-1 text-muted hover:bg-canvas" aria-label="Subir {{ $account->name }}">@svg('heroicon-m-chevron-up', 'size-5')</span>
-                                    <span role="button" wire:click="move({{ $account->id }}, 1)" class="tap rounded p-1 text-muted hover:bg-canvas" aria-label="Descer {{ $account->name }}">@svg('heroicon-m-chevron-down', 'size-5')</span>
+                                <span class="flex shrink-0 gap-1" x-on:click.stop>
+                                    <span role="button" wire:click="move({{ $account->id }}, -1)" class="tap rounded-lg p-1.5 text-muted hover:bg-canvas" aria-label="Subir {{ $account->name }}">@svg('heroicon-m-chevron-up', 'size-5')</span>
+                                    <span role="button" wire:click="move({{ $account->id }}, 1)" class="tap rounded-lg p-1.5 text-muted hover:bg-canvas" aria-label="Descer {{ $account->name }}">@svg('heroicon-m-chevron-down', 'size-5')</span>
                                 </span>
                             @else
-                                <x-ui.money :value="$account->balance()" @class(['font-semibold', 'text-expense' => $account->balance() < 0]) />
+                                @svg('heroicon-o-chevron-right', 'size-5 shrink-0 text-brand')
                             @endif
                         </button>
-                    @endforeach
-                </x-ui.card>
-            @endif
 
-            <div class="mt-3 flex items-center justify-center gap-5 text-sm text-muted">
-                <label class="flex cursor-pointer items-center gap-2">
-                    <input type="checkbox" wire:model.live="showArchived" class="size-4 rounded accent-emerald-600"> Mostrar arquivadas
-                </label>
-                @if ($this->accounts->count() > 1)
-                    <button type="button" wire:click="$toggle('reordering')" class="font-medium text-brand">{{ $reordering ? 'Concluir' : 'Reordenar' }}</button>
-                @endif
+                        <div class="flex items-center justify-between border-t border-line px-4 py-2.5">
+                            <div class="flex items-center gap-2 text-sm">
+                                <span class="text-muted">Saldo atual</span>
+                                <x-ui.money :value="$accBalance" @class(['font-semibold', 'text-expense' => $accBalance < 0, 'text-sky-600 dark:text-sky-400' => $accBalance >= 0]) />
+                            </div>
+                            <button type="button" wire:click="openQuickAdjust({{ $account->id }})"
+                                    class="tap -mr-1.5 rounded-full p-1.5 text-muted hover:bg-canvas hover:text-ink"
+                                    aria-label="Ajustar saldo de {{ $account->name }}" title="Ajustar saldo">
+                                @svg('heroicon-o-pencil', 'size-4')
+                            </button>
+                        </div>
+                    </x-ui.card>
+                @endforeach
             </div>
-        </x-ui.section>
+        @endif
 
-        <x-ui.section>
-            <x-ui.card class="overflow-hidden" x-data>
-                <x-ui.list-item icon="tag" icon-class="bg-amber-100 text-amber-600 dark:bg-amber-950 dark:text-amber-300"
-                    label="Categorias de contas" description="Ex.: Reserva de emergência. Use para filtrar o saldo no Início."
-                    :badge="$accountCategories->count() ?: null" @click="$dispatch('open-sheet', 'account-categories')" :chevron="true" />
-            </x-ui.card>
-        </x-ui.section>
+        <div class="flex items-center justify-center gap-5 pt-1 text-sm text-muted">
+            <label class="flex cursor-pointer items-center gap-2">
+                <input type="checkbox" wire:model.live="showArchived" class="size-4 rounded accent-emerald-600"> Mostrar arquivadas
+            </label>
+            @if ($this->accounts->count() > 1)
+                <button type="button" wire:click="$toggle('reordering')" class="font-medium text-brand">{{ $reordering ? 'Concluir' : 'Reordenar' }}</button>
+            @endif
+        </div>
+
+        <x-ui.card class="overflow-hidden" x-data>
+            <x-ui.list-item icon="tag" icon-class="bg-amber-100 text-amber-600 dark:bg-amber-950 dark:text-amber-300"
+                label="Categorias de contas" description="Ex.: Reserva de emergência. Use para filtrar o saldo no Início."
+                :badge="$accountCategories->count() ?: null" @click="$dispatch('open-sheet', 'account-categories')" :chevron="true" />
+        </x-ui.card>
     </div>
 
+    {{-- Modal rápido de ajuste de saldo (estilo Organizze) --}}
+    <x-ui.bottom-sheet name="quick-adjust-balance" :bare="true">
+        <form wire:submit="adjustBalance" class="p-5 pb-6">
+            <div class="mb-5 flex items-center justify-between gap-3">
+                <div class="flex min-w-0 items-center gap-3">
+                    @if ($editing)
+                        @if ($editing->institution && $editing->institution->type !== 'other')
+                            <x-ui.badge-avatar :color="$editing->color" :text="$editing->institution->short" class="size-10 shrink-0" />
+                        @else
+                            <x-ui.badge-avatar :color="$editing->color" :icon="$editing->typeIcon()" class="size-10 shrink-0" />
+                        @endif
+                        <div class="min-w-0 leading-tight">
+                            <p class="truncate font-semibold">{{ $editing->name }}</p>
+                            <p class="truncate text-xs text-muted">{{ $editing->typeLabel() }}</p>
+                        </div>
+                    @endif
+                </div>
+                <button type="button" @click="$dispatch('close-sheet', 'quick-adjust-balance')" class="tap -mr-2 rounded-full p-2 text-muted hover:bg-card-hover" aria-label="Fechar">
+                    @svg('heroicon-o-x-mark', 'size-5')
+                </button>
+            </div>
+
+            <x-ui.money-input label="Defina o novo saldo da sua conta" name="real_balance" wire:model="real_balance" allow-negative />
+
+            <x-ui.button class="mt-5 w-full">Salvar</x-ui.button>
+        </form>
+    </x-ui.bottom-sheet>
+
+    {{-- Categorias de contas --}}
     <x-ui.bottom-sheet name="account-categories" title="Categorias de contas">
         <div class="space-y-4">
             @if ($accountCategories->isEmpty())
@@ -109,49 +144,52 @@
         </div>
     </x-ui.bottom-sheet>
 
-    <x-ui.bottom-sheet name="account-form" :title="$editingId ? 'Editar conta' : 'Nova conta'">
-        <form wire:submit="save" class="space-y-4">
+    {{-- Formulário de editar/criar conta (estilo Organizze + extras do Financee) --}}
+    <x-ui.bottom-sheet name="account-form" :bare="true">
+        <div class="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-card px-5 py-3.5">
+            <h2 class="text-lg font-semibold">{{ $editingId ? 'Editar conta' : 'Nova conta' }}</h2>
+            <div class="flex items-center gap-1">
+                @if ($editing)
+                    <button type="button" wire:click="toggleArchive"
+                            class="tap rounded-full p-2 text-muted hover:bg-canvas hover:text-ink"
+                            title="{{ $editing->archived_at ? 'Reativar conta' : 'Arquivar conta' }}"
+                            aria-label="{{ $editing->archived_at ? 'Reativar conta' : 'Arquivar conta' }}">
+                        @svg($editing->archived_at ? 'heroicon-o-arrow-uturn-up' : 'heroicon-o-archive-box-arrow-down', 'size-5')
+                    </button>
+                @endif
+                <button type="button" @click="$dispatch('close-sheet', 'account-form')" class="tap -mr-2 rounded-full p-2 text-muted hover:bg-canvas" aria-label="Fechar">
+                    @svg('heroicon-o-x-mark', 'size-5')
+                </button>
+            </div>
+        </div>
+
+        <form wire:submit="save" class="space-y-4 p-5 pb-6">
+            <x-ui.input label="Nome da conta" name="name" wire:model="name" placeholder="Ex.: Nubank, Carteira" maxlength="60" />
             <x-ui.select label="Instituição" name="institution_id" wire:model.live="institution_id" :options="$institutions" placeholder="Nenhuma / dinheiro" />
-            <x-ui.input label="Nome" name="name" wire:model="name" placeholder="Ex.: Nubank, Carteira" maxlength="60" />
-            <x-ui.select label="Tipo" name="type" wire:model="type" :options="collect(\App\Models\Account::TYPES)->map(fn ($t) => $t[0])->all()" />
-            <x-ui.select label="Categoria" name="account_category_id" wire:model="account_category_id" :options="$accountCategories->pluck('name', 'id')->all()" placeholder="Sem categoria"
-                :hint="$accountCategories->isEmpty() ? 'Cadastre em “Categorias de contas”, no fim desta tela.' : null" />
-            <x-ui.money-input :label="$editingId ? 'Saldo inicial' : 'Saldo atual'" name="initial_balance" wire:model="initial_balance" allow-negative
+
+            <div class="grid grid-cols-2 gap-3">
+                <x-ui.select label="Tipo" name="type" wire:model="type" :options="collect(\App\Models\Account::TYPES)->map(fn ($t) => $t[0])->all()" />
+                <x-ui.select label="Categoria" name="account_category_id" wire:model="account_category_id" :options="$accountCategories->pluck('name', 'id')->all()" placeholder="Sem categoria" />
+            </div>
+
+            <x-ui.money-input :label="$editingId ? 'Saldo inicial' : 'Saldo da conta'" name="initial_balance" wire:model="initial_balance" allow-negative
                 hint="Use − para conta no negativo (cheque especial)." />
             <x-ui.color-picker wire:model="color" />
             <x-ui.toggle label="Incluir no saldo geral" description="Desligue para contas que não quer somar no total." wire:model="include_in_total" />
 
-            <x-ui.button class="w-full">{{ $editingId ? 'Salvar alterações' : 'Criar conta' }}</x-ui.button>
+            <button type="submit" class="tap w-full rounded-xl border border-brand px-4 py-3 font-semibold text-brand hover:bg-brand/10">
+                {{ $editingId ? 'Salvar alterações' : 'Criar conta' }}
+            </button>
 
             @if ($editing)
-                <div class="rounded-2xl border border-line p-4" x-data="{ open: false }">
-                    <button type="button" class="flex w-full items-center justify-between text-left" x-on:click="open = ! open">
-                        <span>
-                            <span class="block text-sm font-medium">Ajustar saldo</span>
-                            <span class="block text-sm text-muted">Saldo no app: {{ \App\Support\Money::format($editing->balance()) }}</span>
-                        </span>
-                        @svg('heroicon-o-chevron-down', 'size-5 text-muted')
-                    </button>
-                    <div x-show="open" x-collapse class="mt-3 space-y-3">
-                        <x-ui.money-input label="Saldo real no banco" name="real_balance" wire:model="real_balance" allow-negative
-                            hint="Criaremos um lançamento de ajuste com a diferença." />
-                        <x-ui.button type="button" variant="secondary" class="w-full" wire:click="adjustBalance">Ajustar</x-ui.button>
-                    </div>
-                </div>
-
                 <x-ui.button :href="route('transactions', ['conta' => $editing->id])" variant="ghost" class="w-full" wire:navigate>
                     @svg('heroicon-o-list-bullet', 'size-5') Ver lançamentos desta conta
                 </x-ui.button>
 
-                <div class="grid grid-cols-2 gap-3">
-                    <x-ui.button type="button" variant="secondary" wire:click="toggleArchive">
-                        {{ $editing->archived_at ? 'Reativar' : 'Arquivar' }}
-                    </x-ui.button>
-                    <x-ui.button type="button" variant="secondary" class="!text-rose-600 dark:!text-rose-400"
-                        wire:click="delete" wire:confirm="Excluir a conta “{{ $editing->name }}”? Esta ação não pode ser desfeita.">
-                        Excluir
-                    </x-ui.button>
-                </div>
+                <button type="button" wire:click="delete" wire:confirm="Excluir a conta “{{ $editing->name }}”? Esta ação não pode ser desfeita."
+                        class="tap w-full rounded-xl py-2.5 text-sm font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-400">
+                    Excluir conta
+                </button>
             @endif
         </form>
     </x-ui.bottom-sheet>
