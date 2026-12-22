@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\BelongsToUser;
+use App\Services\InvoiceService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -76,13 +77,18 @@ class CreditCard extends Model
 
     /**
      * Limite utilizado = compras − estornos − pagamentos.
-     * Parcelas futuras ocupam limite (como nos bancos); compras FIXAS futuras (assinaturas)
-     * só ocupam a partir da data da cobrança.
+     * Parcelas futuras ocupam limite (como nos bancos); compras FIXAS (assinaturas)
+     * ocupam o limite mês a mês quando entram na fatura aberta atual (ou anterior).
      */
     public function usedLimit(): int
     {
+        $currentRef = app(InvoiceService::class)->currentInvoice($this)->reference_month;
+
         $purchases = (int) $this->transactions()
-            ->where(fn ($q) => $q->whereNull('recurrence_id')->orWhere('date', '<=', today()->toDateString()))
+            ->where(fn ($q) => $q
+                ->whereNull('recurrence_id')
+                ->orWhere('date', '<=', today()->toDateString())
+                ->orWhereHas('invoice', fn ($i) => $i->where('reference_month', '<=', $currentRef)))
             ->selectRaw("COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE -amount END), 0) AS total")
             ->value('total');
 
