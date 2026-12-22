@@ -145,7 +145,7 @@ it('extrato mostra a fatura como uma linha no mês do vencimento (como no Organi
 
     // Dezembro: só a linha da fatura, com o total, levando para a tela da fatura
     Livewire::test(Statement::class)->set('month', '2026-12')
-        ->assertSee('Fatura Roxinho')->assertSee('R$ 100,00')->assertSee('2 lançamentos')
+        ->assertSee('Fatura Roxinho')->assertSee('R$ 100,00')->assertDontSee('lançamentos')
         ->assertDontSee('Farmácia')->assertSee(route('cards.invoice', ['card' => $this->card->id, 'mes' => '2026-12']), false);
 
     // Buscando, as compras aparecem individualmente (no mês da fatura, com a data da compra)
