@@ -43,9 +43,10 @@ it('exibe contas, cartões com disponível e fatura atual, e evolução do saldo
         ->assertSee('Gerenciar cartões')
         ->assertSee('Evolução do saldo')
         ->assertViewHas('balanceChart', fn (array $chart) => $chart['type'] === 'line'
+            && ($chart['legend'] ?? true) === false
             && count($chart['data']['labels']) === 6
-            && $chart['data']['datasets'][0]['label'] === 'Total'
-            && $chart['data']['datasets'][1]['label'] === 'Nubank')
+            && count($chart['data']['datasets']) === 1
+            && $chart['data']['datasets'][0]['label'] === 'Total')
         ->assertDontSee('Orçamentos')
         ->assertDontSee('Receitas × despesas')
         ->assertDontSee('Últimos lançamentos')
