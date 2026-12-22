@@ -137,12 +137,12 @@ it('permite ajuste rápido de saldo quando uma conta está filtrada em Lançamen
 
     // Sem filtro de conta, o ícone não aparece
     Livewire::test(Index::class)
-        ->assertDontSee('aria-label="Ajustar saldo"', false);
+        ->assertDontSee('Ajustar saldo (');
 
     // Com filtro de conta, o ícone aparece e abre o modal com o saldo atual
     Livewire::test(Index::class)
         ->set('account', (string) $this->account->id)
-        ->assertSee('aria-label="Ajustar saldo"', false)
+        ->assertSee('Ajustar saldo (')
         ->call('openAdjustBalance')
         ->assertSet('real_balance', 8000)
         ->assertDispatched('open-sheet', 'adjust-balance')

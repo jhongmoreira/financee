@@ -3,20 +3,41 @@
     Abrir:  $dispatch('open-sheet', 'nome')  (sempre abre rolado para o topo)   |  Livewire: $this->dispatch('open-sheet', 'nome')
     Fechar: $dispatch('close-sheet', 'nome')  |  close() dentro do conteúdo
     No desktop vira um modal centralizado. Arraste para baixo para fechar no celular.
+    Pilha global window.__openSheets garante que sub-sheets não destravem o scroll nem fechem o pai no Esc.
 --}}
 <div x-data="{
+        sheetName: @js($name),
         open: false,
         dragY: 0,
         startY: null,
-        close() { this.open = false; this.dragY = 0 },
+        syncStack(isOpen) {
+            window.__openSheets = (window.__openSheets || []).filter((n) => n !== this.sheetName);
+            if (isOpen) window.__openSheets.push(this.sheetName);
+            document.body.style.overflow = window.__openSheets.length ? 'hidden' : '';
+        },
+        close() {
+            this.open = false;
+            this.dragY = 0;
+            this.syncStack(false);
+        },
+        onEscape(e) {
+            if (! this.open) return;
+            const stack = window.__openSheets || [];
+            if (stack.length === 0 || stack[stack.length - 1] === this.sheetName) {
+                e.stopImmediatePropagation();
+                this.close();
+            }
+        },
+        destroy() {
+            this.syncStack(false);
+        },
         start(e) { this.startY = e.touches[0].clientY },
         move(e) { if (this.startY !== null) this.dragY = Math.max(0, e.touches[0].clientY - this.startY) },
         end() { if (this.dragY > 100) this.close(); this.dragY = 0; this.startY = null },
      }"
-     x-on:open-sheet.window="if ($event.detail === @js($name) || $event.detail?.[0] === @js($name)) { open = true; $nextTick(() => $refs.panel.scrollTop = 0) }"
-     x-on:close-sheet.window="if ($event.detail === @js($name) || $event.detail?.[0] === @js($name)) close()"
-     x-on:keydown.escape.window="if (open) close()"
-     x-effect="document.body.style.overflow = open ? 'hidden' : ''"
+     x-on:open-sheet.window="if ($event.detail === sheetName || $event.detail?.[0] === sheetName) { open = true; syncStack(true); $nextTick(() => $refs.panel.scrollTop = 0) }"
+     x-on:close-sheet.window="if ($event.detail === sheetName || $event.detail?.[0] === sheetName) close()"
+     x-on:keydown.escape.window="onEscape($event)"
      class="relative {{ $zIndex }}" x-cloak>
     <div x-show="open" x-transition.opacity.duration.200ms @click="close()" class="fixed inset-0 bg-black/50"></div>
 

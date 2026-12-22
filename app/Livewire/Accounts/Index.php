@@ -30,6 +30,9 @@ class Index extends Component
     #[Locked]
     public ?int $editingId = null;
 
+    #[Locked]
+    public ?int $adjustingId = null;
+
     public string $name = '';
 
     public string $type = 'checking';
@@ -134,7 +137,7 @@ class Index extends Component
         $account = Account::findOrFail($id);
 
         $this->resetValidation('real_balance');
-        $this->editingId = $account->id;
+        $this->adjustingId = $account->id;
         $this->real_balance = $account->balance();
 
         $this->dispatch('open-sheet', 'quick-adjust-balance');
@@ -143,7 +146,7 @@ class Index extends Component
     /** Cria um lançamento de ajuste para o saldo do app bater com o do banco. */
     public function adjustBalance(): void
     {
-        $account = Account::findOrFail($this->editingId);
+        $account = Account::findOrFail($this->adjustingId ?? $this->editingId);
         $this->validate(['real_balance' => ['required', 'integer', 'between:-100000000000,100000000000']]);
 
         $difference = $this->real_balance - $account->balance();
@@ -268,12 +271,13 @@ class Index extends Component
             'institutions' => Institution::options('bank'),
             'accountCategories' => AccountCategory::query()->withCount('accounts')->orderBy('name')->get(),
             'editing' => $this->editingId ? Account::find($this->editingId) : null,
+            'adjusting' => $this->adjustingId ? Account::find($this->adjustingId) : null,
         ]);
     }
 
     private function resetForm(): void
     {
         $this->resetValidation();
-        $this->reset('editingId', 'name', 'type', 'institution_id', 'account_category_id', 'initial_balance', 'color', 'include_in_total', 'real_balance');
+        $this->reset('editingId', 'adjustingId', 'name', 'type', 'institution_id', 'account_category_id', 'initial_balance', 'color', 'include_in_total', 'real_balance');
     }
 }

@@ -180,7 +180,7 @@ class EntryForm extends Component
         if ($value === 'installments' && $this->installments < 2) {
             $this->installments = 2;
         }
-        if ($value !== 'installments' && $this->kind !== 'card') {
+        if ($value !== 'installments') {
             $this->installments = 1;
         }
     }
@@ -246,6 +246,7 @@ class EntryForm extends Component
             $this->is_refund = $tab === 'income';
             if ($this->is_refund) {
                 $this->installments = 1;
+                $this->repeat = 'none';
             }
             $this->category_id = null;
             $this->resetValidation();
@@ -260,6 +261,10 @@ class EntryForm extends Component
     /** Seleciona uma conta no seletor unificado (voltando de cartão se necessário). */
     public function selectAccount(string $id): void
     {
+        if ($this->editingId && ($this->planId || $this->recurrenceId) && $this->kind === 'card') {
+            return;
+        }
+
         $tab = $this->currentTab();
         $this->account_id = $id;
         $this->kind = $tab === 'income' ? 'income' : 'expense';
@@ -271,6 +276,10 @@ class EntryForm extends Component
     /** Seleciona um cartão no seletor unificado (em Receita vira estorno automaticamente). */
     public function selectCard(string $id): void
     {
+        if ($this->editingId && ($this->planId || $this->recurrenceId) && $this->kind !== 'card') {
+            return;
+        }
+
         $tab = $this->currentTab();
         $this->credit_card_id = $id;
         $this->kind = 'card';
@@ -463,7 +472,7 @@ class EntryForm extends Component
 
         if ($this->editingId) {
             $transaction = Transaction::findOrFail($this->editingId);
-            $data['type'] = $transaction->type;
+            $data['type'] = ($this->planId || $this->recurrenceId) ? $transaction->type : $this->kind;
 
             if ($this->planId && $this->scope !== 'this') {
                 // Parcelamento em conta: descrição/categoria/valor/conta no escopo; data e situação só nesta.
@@ -474,7 +483,7 @@ class EntryForm extends Component
                 return;
             }
 
-            $transaction->update($data);
+            $transaction->update($data + ['credit_card_id' => null, 'invoice_id' => null]);
 
             if ($this->recurrenceId && $this->scope === 'future') {
                 app(RecurrenceService::class)->updateFrom(Recurrence::findOrFail($this->recurrenceId), $transaction->date->addDay(), [
@@ -595,6 +604,8 @@ class EntryForm extends Component
 
         $invoice = $invoices->byReference($card, $data['invoice_ref']);
         Transaction::findOrFail($this->editingId)->update($common + [
+            'type' => $this->transactionType(),
+            'account_id' => null,
             'credit_card_id' => $card->id,
             'invoice_id' => $invoice->id,
             'date' => $data['date'],

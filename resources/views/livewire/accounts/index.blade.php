@@ -84,15 +84,15 @@
         <form wire:submit="adjustBalance" class="p-5 pb-6">
             <div class="mb-5 flex items-center justify-between gap-3">
                 <div class="flex min-w-0 items-center gap-3">
-                    @if ($editing)
-                        @if ($editing->institution && $editing->institution->type !== 'other')
-                            <x-ui.badge-avatar :color="$editing->color" :text="$editing->institution->short" class="size-10 shrink-0" />
+                    @if ($adjusting)
+                        @if ($adjusting->institution && $adjusting->institution->type !== 'other')
+                            <x-ui.badge-avatar :color="$adjusting->color" :text="$adjusting->institution->short" class="size-10 shrink-0" />
                         @else
-                            <x-ui.badge-avatar :color="$editing->color" :icon="$editing->typeIcon()" class="size-10 shrink-0" />
+                            <x-ui.badge-avatar :color="$adjusting->color" :icon="$adjusting->typeIcon()" class="size-10 shrink-0" />
                         @endif
                         <div class="min-w-0 leading-tight">
-                            <p class="truncate font-semibold">{{ $editing->name }}</p>
-                            <p class="truncate text-xs text-muted">{{ $editing->typeLabel() }}</p>
+                            <p class="truncate font-semibold">{{ $adjusting->name }}</p>
+                            <p class="truncate text-xs text-muted">{{ $adjusting->typeLabel() }}</p>
                         </div>
                     @endif
                 </div>

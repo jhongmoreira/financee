@@ -2,9 +2,11 @@
 
 use App\Livewire\Transactions\Index as Statement;
 use App\Models\Account;
+use App\Models\CreditCard;
 use App\Models\Recurrence;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\InvoiceService;
 use App\Services\RecurrenceService;
 use Carbon\CarbonImmutable;
 use Livewire\Livewire;
@@ -62,4 +64,25 @@ it('exibe fixos virtuais em anos distantes sem gravar linhas no banco', function
 
     // Nenhuma linha nova foi gravada no banco ao navegar para 2030
     expect(Transaction::count())->toBe($realCountBefore);
+});
+
+it('só conta compras no cartão como saída efetivada quando a fatura é paga', function () {
+    $card = CreditCard::create(['name' => 'Cartão', 'brand' => 'visa', 'limit' => 500000, 'closing_day' => 3, 'due_day' => 10, 'color' => '#7c3aed']);
+    $invoices = app(InvoiceService::class);
+    // Compra em 15/11 cai na fatura que vence em 10/12
+    $invoices->createPurchase($card, 'Mercado', null, CarbonImmutable::parse('2026-11-15'), 40000);
+    Transaction::factory()->create(['account_id' => $this->account->id, 'amount' => 15000, 'date' => '2026-12-08', 'paid_at' => '2026-12-08']);
+
+    $bar = fn () => Livewire::test(Statement::class)->set('month', '2026-12')->viewData('summaryBar');
+
+    expect($bar()['expense_paid'])->toBe(15000)
+        ->and($bar()['expense_expected'])->toBe(55000);
+
+    $dec = $invoices->byReference($card, '2026-12');
+    $invoices->pay($dec, $this->account, 10000, CarbonImmutable::parse('2026-12-10'));
+    expect($bar()['expense_paid'])->toBe(25000); // pagamento parcial
+
+    $invoices->pay($dec, $this->account, 30000, CarbonImmutable::parse('2026-12-10'));
+    expect($bar()['expense_paid'])->toBe(55000)
+        ->and($bar()['expense_expected'])->toBe(55000);
 });
