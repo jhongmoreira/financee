@@ -319,8 +319,6 @@ class Index extends Component
                 ->whereBetween('due_date', [$month->startOfMonth()->toDateString(), $month->endOfMonth()->toDateString()])
                 ->get();
             $summaries = app(InvoiceService::class)->summaries($invoices);
-            $counts = Transaction::query()->whereIn('invoice_id', $invoices->pluck('id'))
-                ->selectRaw('invoice_id, COUNT(*) AS n')->groupBy('invoice_id')->pluck('n', 'invoice_id');
 
             foreach ($invoices as $invoice) {
                 $sum = $summaries[$invoice->id];
@@ -331,14 +329,13 @@ class Index extends Component
                     continue;
                 }
 
-                $n = (int) ($counts[$invoice->id] ?? 0);
                 $rows->push([
                     'kind' => 'invoice',
                     'id' => $invoice->id,
                     'date' => $invoice->due_date,
                     'day' => $invoice->due_date->toDateString(),
                     'description' => 'Fatura '.($invoice->creditCard->name ?? 'Cartão'),
-                    'subtitle' => $sum['label'].' · '.$n.' '.($n === 1 ? 'lançamento' : 'lançamentos')
+                    'subtitle' => $sum['label']
                         .($sum['paid'] > 0 && ! $isPaid ? ' · falta '.Money::format(max(0, $sum['remaining'])) : ''),
                     'amount' => -$sum['total'],
                     'paid' => $isPaid,
