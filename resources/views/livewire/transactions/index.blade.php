@@ -1,17 +1,23 @@
 <div x-data="{
         startX: null,
         summaryExpanded: false,
-        searchOpen: {{ $search !== '' ? 'true' : 'false' }},
      }"
      x-on:touchstart.passive="startX = $event.touches[0].clientX"
      x-on:touchend="if (startX !== null) { const dx = $event.changedTouches[0].clientX - startX; if (Math.abs(dx) > 80 && !document.body.style.overflow) { dx > 0 ? $wire.previousMonth() : $wire.nextMonth() } startX = null }">
 
     <x-ui.app-bar title="Lançamentos" large>
         <x-slot:actions>
-            <button type="button" @click="searchOpen = ! searchOpen; if (searchOpen) $nextTick(() => $refs.quickSearch?.focus())"
-                    @class(['tap rounded-full p-2 hover:bg-card', 'text-brand' => $search !== '', 'text-muted' => $search === ''])
-                    aria-label="Buscar lançamentos">
-                @svg('heroicon-o-magnifying-glass', 'size-6')
+            <x-ui.privacy-toggle />
+            @if ($selectedAccount)
+                <button type="button" wire:click="openAdjustBalance" class="tap rounded-full p-2 text-muted hover:bg-card"
+                        aria-label="Ajustar saldo ({{ $selectedAccount->name }})" title="Ajustar saldo ({{ $selectedAccount->name }})">
+                    @svg('heroicon-o-arrow-path', 'size-6')
+                </button>
+            @endif
+            <button type="button" wire:click="toggleOrder" class="tap rounded-full p-2 text-muted hover:bg-card"
+                    aria-label="{{ $order === 'asc' ? 'Mostrar mais recentes primeiro' : 'Mostrar do início do mês' }}"
+                    title="{{ $order === 'asc' ? 'Mostrar mais recentes primeiro' : 'Mostrar do início do mês' }}">
+                @svg($order === 'asc' ? 'heroicon-o-bars-arrow-down' : 'heroicon-o-bars-arrow-up', 'size-6')
             </button>
             <button type="button" x-on:click="$dispatch('open-sheet', 'filters')"
                     class="tap relative rounded-full p-2 text-muted hover:bg-card" aria-label="Filtros">
@@ -20,21 +26,13 @@
                     <span class="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-brand text-[10px] font-bold text-white">{{ $activeFilters }}</span>
                 @endif
             </button>
-            <button type="button" x-on:click="$dispatch('open-sheet', 'statement-menu')"
-                    class="tap rounded-full p-2 text-muted hover:bg-card" aria-label="Mais opções">
-                @svg('heroicon-o-ellipsis-vertical', 'size-6')
-            </button>
         </x-slot:actions>
         <x-slot:below>
-            <div x-show="searchOpen" x-cloak x-transition.opacity.duration.120ms class="px-4 pb-2">
-                <x-ui.input x-ref="quickSearch" name="quick_search" wire:model.live.debounce.400ms="search"
-                            placeholder="Buscar pela descrição" type="search" aria-label="Buscar" />
-            </div>
             <x-ui.month-switcher :prev="$prevMonthLabel" :label="$currentMonthLabel" :next="$nextMonthLabel" />
         </x-slot:below>
     </x-ui.app-bar>
 
-    <div class="space-y-2 pb-28 pt-2 lg:pb-8">
+    <div class="space-y-2 pb-32 pt-2 lg:pb-8">
         @if ($activeFilters)
             <div class="flex items-center justify-between px-4 pb-1 text-xs">
                 <span class="text-muted">{{ $activeFilters }} {{ $activeFilters === 1 ? 'filtro ativo' : 'filtros ativos' }}</span>
@@ -70,7 +68,7 @@
     {{-- Faixa inferior fixa e expansível (estilo Organizze) --}}
     <div class="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-card/95 backdrop-blur lg:sticky lg:bottom-0 lg:mx-0 lg:mt-4 lg:rounded-2xl lg:border lg:shadow-sm">
         <button type="button" @click="summaryExpanded = ! summaryExpanded"
-                class="tap block w-full px-4 pb-3 pt-1 text-left"
+                class="tap block w-full px-4 pb-5 pt-1 text-left lg:pb-3"
                 :aria-expanded="summaryExpanded"
                 aria-label="Expandir ou recolher previsão do mês">
             <span class="mb-1 flex justify-center text-muted">
@@ -109,34 +107,6 @@
             </div>
         </button>
     </div>
-
-    {{-- Menu de opções (⋮) --}}
-    <x-ui.bottom-sheet name="statement-menu" title="Opções">
-        <div class="divide-y divide-line">
-            <button type="button" wire:click="toggleOrder" @click="close()"
-                    class="tap flex w-full items-center gap-3 py-3 text-left hover:bg-card-hover">
-                @svg($order === 'asc' ? 'heroicon-o-bars-arrow-down' : 'heroicon-o-bars-arrow-up', 'size-5 text-muted')
-                <span class="flex-1 font-medium">
-                    {{ $order === 'asc' ? 'Mostrar mais recentes primeiro' : 'Mostrar do início do mês' }}
-                </span>
-            </button>
-
-            <button type="button" x-data @click="$store.privacy.toggle(); close()"
-                    class="tap flex w-full items-center gap-3 py-3 text-left hover:bg-card-hover">
-                <span x-show="! $store.privacy.hidden">@svg('heroicon-o-eye-slash', 'size-5 text-muted')</span>
-                <span x-show="$store.privacy.hidden" x-cloak>@svg('heroicon-o-eye', 'size-5 text-muted')</span>
-                <span class="flex-1 font-medium" x-text="$store.privacy.hidden ? 'Mostrar valores' : 'Ocultar valores'"></span>
-            </button>
-
-            @if ($selectedAccount)
-                <button type="button" wire:click="openAdjustBalance" @click="close()"
-                        class="tap flex w-full items-center gap-3 py-3 text-left hover:bg-card-hover">
-                    @svg('heroicon-o-arrow-path', 'size-5 text-muted')
-                    <span class="flex-1 font-medium">Ajustar saldo ({{ $selectedAccount->name }})</span>
-                </button>
-            @endif
-        </div>
-    </x-ui.bottom-sheet>
 
     {{-- Filtros --}}
     <x-ui.bottom-sheet name="filters" title="Filtros">

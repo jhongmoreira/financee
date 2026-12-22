@@ -48,6 +48,20 @@ class InvoiceService
         return $this->byClosingMonth($card, $month);
     }
 
+    /** Data de vencimento da fatura em que cairia uma compra nessa data (sem gravar fatura no banco). */
+    public function dueDateFor(CreditCard $card, CarbonImmutable $purchaseDate): CarbonImmutable
+    {
+        $closingMonth = $purchaseDate->startOfMonth();
+
+        if ($purchaseDate->startOfDay()->greaterThanOrEqualTo($this->closingDate($card, $closingMonth))) {
+            $closingMonth = $closingMonth->addMonthNoOverflow();
+        }
+
+        $dueMonth = $card->due_day > $card->closing_day ? $closingMonth : $closingMonth->addMonthNoOverflow();
+
+        return $dueMonth->setDay(min($card->due_day, $dueMonth->daysInMonth))->startOfDay();
+    }
+
     /** Fatura aberta hoje (a que recebe compras feitas hoje). */
     public function currentInvoice(CreditCard $card): Invoice
     {

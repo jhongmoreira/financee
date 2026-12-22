@@ -132,13 +132,13 @@
                                             </span>
                                         </div>
 
-                                        <div class="grid grid-cols-2 gap-3 rounded-2xl bg-canvas p-3">
+                                        <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-2xl bg-canvas p-3">
                                             <div class="min-w-0">
                                                 <p class="text-xs text-muted">Disponível</p>
                                                 <x-ui.money :value="$available" class="mt-0.5 block truncate text-sm font-semibold" />
                                             </div>
                                             <div class="min-w-0 text-right">
-                                                <p class="truncate text-xs text-muted">Fatura atual (Venc. {{ $inv->due_date->format('d/m') }})</p>
+                                                <p class="whitespace-nowrap text-xs text-muted">Fatura atual (Venc. {{ $inv->due_date->format('d/m') }})</p>
                                                 <x-ui.money :value="$invTotal > 0 ? -$invTotal : 0" @class(['mt-0.5 block truncate text-sm font-semibold', 'text-expense' => $invTotal > 0]) />
                                             </div>
                                         </div>
@@ -157,9 +157,9 @@
                 @case('pending')
                     @if ($pending->isNotEmpty())
                         <x-ui.section wire:key="home-block-pending" title="Contas a pagar e receber" class="!px-0">
-                            <x-ui.card class="divide-y divide-line overflow-hidden">
+                            <x-ui.card class="divide-y divide-line/60 overflow-hidden">
                                 @foreach ($pending as $row)
-                                    <div wire:key="pending-{{ $row['kind'] }}-{{ $row['id'] }}"><x-ui.entry-row :row="$row" :show-pay="$row['kind'] === 'transaction'" /></div>
+                                    <div wire:key="pending-{{ $row['kind'] }}-{{ $row['id'] }}"><x-ui.entry-row :row="$row" variant="minimal" /></div>
                                 @endforeach
                                 <x-ui.list-item icon="clock" icon-class="bg-amber-100 text-amber-600 dark:bg-amber-950 dark:text-amber-300" label="Ver todos os pendentes" :href="route('transactions', ['status' => 'pending'])" />
                             </x-ui.card>
