@@ -36,8 +36,8 @@ class AuthenticateMcpToken
             ->where('token_hash', hash('sha256', $plain))
             ->first();
 
-        if (! $token || ! $token->user || ! $token->user->is_active) {
-            return $this->unauthorized('Token MCP inválido, revogado ou usuário inativo.');
+        if (! $token || $token->isExpired() || ! $token->user || ! $token->user->is_active) {
+            return $this->unauthorized('Token MCP inválido, expirado, revogado ou usuário inativo.');
         }
 
         Auth::setUser($token->user);
@@ -60,7 +60,8 @@ class AuthenticateMcpToken
             'error' => ['code' => -32001, 'message' => $message],
         ], 401);
 
-        $response->headers->set('WWW-Authenticate', 'Bearer realm="Financee MCP"');
+        $metadataUrl = url('/.well-known/oauth-protected-resource');
+        $response->headers->set('WWW-Authenticate', 'Bearer realm="Financee MCP", resource_metadata="'.$metadataUrl.'"');
 
         return $this->withCors($response);
     }

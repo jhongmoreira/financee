@@ -33,6 +33,7 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('admin', fn (User $user) => $user->isAdmin());
 
         RateLimiter::for('mcp', fn (Request $request) => Limit::perMinute(60)->by($request->bearerToken() ?: (string) $request->ip()));
+        RateLimiter::for('oauth-register', fn (Request $request) => Limit::perMinute(20)->by((string) $request->ip()));
 
         if ($this->app->isProduction()) {
             URL::forceHttps();

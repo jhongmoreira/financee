@@ -16,7 +16,7 @@
                     </span>
                     <div class="min-w-0 flex-1 text-sm">
                         <p class="font-semibold">Conecte Muse, Gemini, Claude ou outros clientes MCP</p>
-                        <p class="mt-0.5 text-muted">Acesso <strong>somente leitura</strong>. Crie tokens personalizados escolhendo quais módulos, período e instruções cada IA pode acessar.</p>
+                        <p class="mt-0.5 text-muted">Acesso <strong>somente leitura</strong> via <strong>OAuth 2.1</strong> (cole apenas a URL nos apps web/celular) ou <strong>Bearer Token</strong> manual.</p>
                     </div>
                 </div>
                 <div class="rounded-xl bg-surface px-3 py-2 text-xs">
@@ -80,7 +80,12 @@
                         <x-ui.card wire:key="mcp-token-{{ $tokenItem->id }}" class="space-y-3 p-4">
                             <div class="flex items-start justify-between gap-3">
                                 <div class="min-w-0">
-                                    <p class="truncate font-semibold">{{ $tokenItem->name }}</p>
+                                    <div class="flex items-center gap-2">
+                                        <p class="truncate font-semibold">{{ $tokenItem->name }}</p>
+                                        @if ($tokenItem->oauth_client_id)
+                                            <span class="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">OAuth</span>
+                                        @endif
+                                    </div>
                                     <p class="font-mono text-xs text-muted">{{ $tokenItem->token_prefix }}…</p>
                                 </div>
                                 <div class="flex shrink-0 items-center gap-1">

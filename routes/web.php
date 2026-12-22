@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\ChangeTemporaryPasswordController;
 use App\Http\Controllers\ExportController;
+use App\Http\Controllers\McpOAuthConsentController;
 use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Controllers\ServiceWorkerController;
 use App\Livewire\Accounts;
@@ -44,6 +45,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/relatorios', Reports\Index::class)->name('reports');
     Route::get('/notificacoes', Notifications::class)->name('notifications');
     Route::get('/integracoes/mcp', McpTokens\Index::class)->name('mcp.tokens');
+    Route::get('/oauth/authorize', [McpOAuthConsentController::class, 'show'])->name('oauth.authorize');
+    Route::post('/oauth/authorize', [McpOAuthConsentController::class, 'approve'])->name('oauth.authorize.approve');
     Route::post('/push/assinar', [PushSubscriptionController::class, 'store'])->name('push.subscribe');
     Route::post('/push/cancelar', [PushSubscriptionController::class, 'destroy'])->name('push.unsubscribe');
     Route::get('/exportar/lancamentos.csv', [ExportController::class, 'csv'])->name('export.csv');

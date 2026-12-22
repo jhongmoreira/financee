@@ -17,11 +17,14 @@ use Illuminate\Support\Str;
  * @property string $name
  * @property string $token_hash
  * @property string $token_prefix
+ * @property string|null $oauth_client_id
+ * @property string|null $refresh_token_hash
  * @property list<string> $scopes
  * @property int|null $max_history_months
  * @property bool $hide_notes
  * @property string|null $instructions
  * @property CarbonImmutable|null $last_used_at
+ * @property CarbonImmutable|null $expires_at
  * @property CarbonImmutable|null $revoked_at
  * @property-read User|null $user
  */
@@ -83,16 +86,20 @@ class McpToken extends Model
         'name',
         'token_hash',
         'token_prefix',
+        'oauth_client_id',
+        'refresh_token_hash',
         'scopes',
         'max_history_months',
         'hide_notes',
         'instructions',
         'last_used_at',
+        'expires_at',
         'revoked_at',
     ];
 
     protected $hidden = [
         'token_hash',
+        'refresh_token_hash',
     ];
 
     protected function casts(): array
@@ -102,6 +109,7 @@ class McpToken extends Model
             'max_history_months' => 'integer',
             'hide_notes' => 'boolean',
             'last_used_at' => 'datetime',
+            'expires_at' => 'datetime',
             'revoked_at' => 'datetime',
         ];
     }
@@ -131,6 +139,71 @@ class McpToken extends Model
         ]);
 
         return ['token' => $token, 'plain' => $plain];
+    }
+
+    /**
+     * Gera um par access_token + refresh_token vinculado a um cliente OAuth 2.1.
+     *
+     * @param  array{name: string, scopes: list<string>, max_history_months?: int|null, hide_notes?: bool, instructions?: string|null}  $attributes
+     * @return array{token: self, access_token: string, refresh_token: string, expires_in: int}
+     */
+    public static function generateOAuth(User $user, McpOAuthClient $client, array $attributes, int $ttlSeconds = 2592000): array
+    {
+        $accessToken = 'fn_mcp_'.Str::random(40);
+        $refreshToken = 'fn_mcpr_'.Str::random(48);
+
+        /** @var self $token */
+        $token = self::query()->create([
+            'user_id' => $user->id,
+            'name' => mb_substr($attributes['name'], 0, 80),
+            'token_hash' => hash('sha256', $accessToken),
+            'token_prefix' => substr($accessToken, 0, 14),
+            'oauth_client_id' => $client->client_id,
+            'refresh_token_hash' => hash('sha256', $refreshToken),
+            'scopes' => array_values(array_intersect($attributes['scopes'], array_keys(self::SCOPES))),
+            'max_history_months' => $attributes['max_history_months'] ?? null,
+            'hide_notes' => (bool) ($attributes['hide_notes'] ?? false),
+            'instructions' => isset($attributes['instructions']) && trim($attributes['instructions']) !== ''
+                ? trim($attributes['instructions'])
+                : null,
+            'expires_at' => now()->addSeconds($ttlSeconds),
+        ]);
+
+        return [
+            'token' => $token,
+            'access_token' => $accessToken,
+            'refresh_token' => $refreshToken,
+            'expires_in' => $ttlSeconds,
+        ];
+    }
+
+    /**
+     * Rotaciona access_token e refresh_token mantendo escopos e preferências do usuário.
+     *
+     * @return array{access_token: string, refresh_token: string, expires_in: int}
+     */
+    public function rotateOAuthTokens(int $ttlSeconds = 2592000): array
+    {
+        $accessToken = 'fn_mcp_'.Str::random(40);
+        $refreshToken = 'fn_mcpr_'.Str::random(48);
+
+        $this->update([
+            'token_hash' => hash('sha256', $accessToken),
+            'token_prefix' => substr($accessToken, 0, 14),
+            'refresh_token_hash' => hash('sha256', $refreshToken),
+            'expires_at' => now()->addSeconds($ttlSeconds),
+        ]);
+
+        return [
+            'access_token' => $accessToken,
+            'refresh_token' => $refreshToken,
+            'expires_in' => $ttlSeconds,
+        ];
+    }
+
+    public function isExpired(): bool
+    {
+        return $this->expires_at !== null && $this->expires_at->isPast();
     }
 
     public function hasScope(string $scope): bool
