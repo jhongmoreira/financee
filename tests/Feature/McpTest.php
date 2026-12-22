@@ -48,9 +48,12 @@ function mcpToolData(string $plainToken, string $tool, array $args = []): array
 }
 
 it('rejeita requisições sem token, com token inválido, revogado ou usuário inativo', function () {
-    $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'])
-        ->assertUnauthorized()
-        ->assertHeader('WWW-Authenticate', 'Bearer realm="Financee MCP"');
+    $response = $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'])
+        ->assertUnauthorized();
+
+    expect((string) $response->headers->get('WWW-Authenticate'))
+        ->toContain('Bearer realm="Financee MCP"')
+        ->toContain('resource_metadata=');
 
     $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'], [
         'Authorization' => 'Bearer fn_mcp_invalido',
@@ -321,4 +324,167 @@ it('permite criar, editar e revogar tokens pela interface Livewire e exibe link 
 
     $component->call('revoke', $token->id);
     expect($token->fresh()->revoked_at)->not->toBeNull();
+});
+
+it('expõe metadados de descoberta OAuth 2.1 (RFC 9728 / RFC 8414) com CORS', function () {
+    foreach (['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'] as $path) {
+        $this->getJson($path)
+            ->assertOk()
+            ->assertHeader('Access-Control-Allow-Origin', '*')
+            ->assertJsonPath('resource', url('/mcp'))
+            ->assertJsonPath('authorization_servers.0', url('/'));
+    }
+
+    foreach (['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration'] as $path) {
+        $this->getJson($path)
+            ->assertOk()
+            ->assertHeader('Access-Control-Allow-Origin', '*')
+            ->assertJsonPath('authorization_endpoint', url('/oauth/authorize'))
+            ->assertJsonPath('token_endpoint', url('/oauth/token'))
+            ->assertJsonPath('registration_endpoint', url('/oauth/register'))
+            ->assertJsonPath('code_challenge_methods_supported', ['S256']);
+    }
+});
+
+it('executa o fluxo completo OAuth 2.1 com DCR, PKCE S256, refresh e revogação', function () {
+    // 1. Dynamic Client Registration (público e confidencial)
+    $this->postJson('/oauth/register', [
+        'client_name' => 'Malicioso',
+        'redirect_uris' => ['javascript:alert(1)'],
+    ])->assertStatus(400)->assertJsonPath('error', 'invalid_redirect_uri');
+
+    $reg = $this->postJson('/oauth/register', [
+        'client_name' => 'Muse Mobile',
+        'redirect_uris' => ['https://muse.example/callback'],
+        'token_endpoint_auth_method' => 'none',
+    ])->assertStatus(201)->assertJsonPath('client_name', 'Muse Mobile');
+
+    $clientId = (string) $reg->json('client_id');
+
+    $conf = $this->postJson('/oauth/register', [
+        'client_name' => 'Web Confidencial',
+        'redirect_uris' => ['https://web.example/cb'],
+        'token_endpoint_auth_method' => 'client_secret_post',
+    ])->assertStatus(201);
+    expect($conf->json('client_secret'))->toStartWith('fn_secret_');
+
+    // 2. PKCE S256
+    $verifier = 'v'.str_repeat('a', 48);
+    $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+
+    $query = http_build_query([
+        'response_type' => 'code',
+        'client_id' => $clientId,
+        'redirect_uri' => 'https://muse.example/callback',
+        'code_challenge' => $challenge,
+        'code_challenge_method' => 'S256',
+        'state' => 'xyz123',
+    ]);
+
+    // Sem login, redireciona para /login
+    $this->get('/oauth/authorize?'.$query)->assertRedirect('/login');
+
+    // 3. Tela de consentimento autenticada (CSP sem form-action 'self')
+    $user = User::factory()->create();
+    $this->actingAs($user);
+
+    $consent = $this->get('/oauth/authorize?'.$query)
+        ->assertOk()
+        ->assertSee('Muse Mobile')
+        ->assertSee('Resumo do mês');
+
+    expect((string) $consent->headers->get('Content-Security-Policy'))
+        ->not->toContain("form-action 'self'");
+
+    // Recusar devolve access_denied
+    $this->post('/oauth/authorize', [
+        'client_id' => $clientId,
+        'redirect_uri' => 'https://muse.example/callback',
+        'state' => 'xyz123',
+        'code_challenge' => $challenge,
+        'code_challenge_method' => 'S256',
+        'decision' => 'deny',
+    ])->assertRedirectContains('error=access_denied')
+        ->assertRedirectContains('state=xyz123');
+
+    // Aprovar devolve code + state
+    $approved = $this->post('/oauth/authorize', [
+        'client_id' => $clientId,
+        'redirect_uri' => 'https://muse.example/callback',
+        'state' => 'xyz123',
+        'code_challenge' => $challenge,
+        'code_challenge_method' => 'S256',
+        'decision' => 'approve',
+        'scopes' => ['summary', 'accounts'],
+        'max_history_months' => '6',
+        'hide_notes' => '1',
+        'instructions' => 'Foco em economia.',
+    ])->assertRedirect();
+
+    $location = (string) $approved->headers->get('Location');
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $cbParams);
+    expect($cbParams['state'])->toBe('xyz123')
+        ->and($cbParams['code'])->toStartWith('fn_code_');
+
+    // 4. Troca com code_verifier errado falha
+    $this->post('/oauth/token', [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientId,
+        'code' => $cbParams['code'],
+        'redirect_uri' => 'https://muse.example/callback',
+        'code_verifier' => 'errado',
+    ])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+    // 5. Troca válida emite access_token + refresh_token
+    $tokenRes = $this->post('/oauth/token', [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientId,
+        'code' => $cbParams['code'],
+        'redirect_uri' => 'https://muse.example/callback',
+        'code_verifier' => $verifier,
+    ])->assertOk()->assertJsonPath('token_type', 'Bearer');
+
+    $accessToken = (string) $tokenRes->json('access_token');
+    $refreshToken = (string) $tokenRes->json('refresh_token');
+
+    // Reuso do código falha
+    $this->post('/oauth/token', [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientId,
+        'code' => $cbParams['code'],
+        'redirect_uri' => 'https://muse.example/callback',
+        'code_verifier' => $verifier,
+    ])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+    // 6. Access token funciona no /mcp e respeita os escopos escolhidos
+    $tools = mcpCall($accessToken, 'tools/list')->assertOk()->json('result.tools');
+    expect(array_column($tools, 'name'))->toBe(['get_month_summary', 'list_accounts']);
+
+    $init = mcpCall($accessToken, 'initialize', ['protocolVersion' => '2025-06-18'])->assertOk();
+    expect($init->json('result.instructions'))->toContain('Foco em economia.');
+
+    // 7. Refresh rotaciona tokens e invalida o access_token antigo
+    $refreshed = $this->post('/oauth/token', [
+        'grant_type' => 'refresh_token',
+        'client_id' => $clientId,
+        'refresh_token' => $refreshToken,
+    ])->assertOk();
+
+    $newAccessToken = (string) $refreshed->json('access_token');
+    expect($newAccessToken)->not->toBe($accessToken);
+
+    mcpCall($accessToken, 'ping')->assertUnauthorized();
+    mcpCall($newAccessToken, 'ping')->assertOk();
+
+    // 8. Token expirado é rejeitado
+    $stored = McpToken::withoutGlobalScope('user')->where('oauth_client_id', $clientId)->firstOrFail();
+    $stored->update(['expires_at' => now()->subMinute()]);
+    mcpCall($newAccessToken, 'ping')->assertUnauthorized();
+
+    $stored->update(['expires_at' => now()->addHour()]);
+    mcpCall($newAccessToken, 'ping')->assertOk();
+
+    // 9. Revogação (RFC 7009)
+    $this->post('/oauth/revoke', ['token' => $newAccessToken])->assertOk();
+    mcpCall($newAccessToken, 'ping')->assertUnauthorized();
 });
