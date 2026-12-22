@@ -167,7 +167,7 @@ class Home extends Component
             'invoicesMonthLabel' => $invoicesMonthLabel,
             'pending' => $pending,
             'hasTransactions' => Transaction::query()->exists(),
-            'balanceChart' => isset($enabled['balance_chart']) ? $this->balanceChart($reports, $month, $balanceChartMode) : null,
+            'balanceChart' => isset($enabled['balance_chart']) ? $this->balanceChart($reports, $summary, $month, $balanceChartMode) : null,
             'incomeExpenseChart' => isset($enabled['income_expense_chart']) ? $this->incomeExpenseChart($summary, $month, $incomeExpenseStyle) : null,
             'monthlyResultChart' => isset($enabled['monthly_result_chart']) ? $this->monthlyResultChart($summary, $month) : null,
             'projectionChart' => isset($enabled['projection_chart']) ? $this->projectionChart($forecast) : null,
@@ -231,16 +231,23 @@ class Home extends Component
             ->sum(fn (int $id) => $balances[$id] ?? 0);
     }
 
-    /** @return array<string, mixed> evolução do saldo efetivado nos últimos 6 meses */
-    private function balanceChart(ReportService $reports, CarbonImmutable $month, string $mode): array
+    /** @return array<string, mixed> evolução do saldo nos últimos 6 meses (mês atual projetado até o fim do mês) */
+    private function balanceChart(ReportService $reports, MonthSummary $summary, CarbonImmutable $month, string $mode): array
     {
         $history = $reports->balanceHistory($month->subMonthsNoOverflow(5), CarbonImmutable::today());
         $months = $history['months'];
+        $lastIndex = count($months) - 1;
         $labels = array_map(fn ($m) => ucfirst($m['month']->locale('pt_BR')->translatedFormat('M/y')), $months);
+
+        $totalData = array_column($months, 'balance');
+        if ($lastIndex >= 0) {
+            $labels[$lastIndex] .= ' (prev.)';
+            $totalData[$lastIndex] = $summary->projectedTotal($month);
+        }
 
         $datasets = [[
             'label' => 'Total',
-            'data' => array_column($months, 'balance'),
+            'data' => $totalData,
             'borderColor' => $mode === 'accounts' ? 'var(--ink)' : 'var(--brand)',
             'backgroundColor' => $mode === 'accounts' ? 'var(--ink)' : 'var(--brand)',
             'borderWidth' => $mode === 'accounts' ? 3 : 2.5,
@@ -249,10 +256,15 @@ class Home extends Component
         ]];
 
         if ($mode === 'accounts') {
+            $projectedByAccount = app(AccountBalanceService::class)->projected($month->endOfMonth());
             foreach ($history['accounts'] as $account) {
+                $accData = array_map(fn ($m) => $m['accounts'][$account['id']] ?? 0, $months);
+                if ($lastIndex >= 0) {
+                    $accData[$lastIndex] = $projectedByAccount[$account['id']] ?? 0;
+                }
                 $datasets[] = [
                     'label' => $account['name'],
-                    'data' => array_map(fn ($m) => $m['accounts'][$account['id']] ?? 0, $months),
+                    'data' => $accData,
                     'borderColor' => $account['color'],
                     'backgroundColor' => $account['color'],
                     'borderWidth' => 2,
