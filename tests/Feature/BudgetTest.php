@@ -1,6 +1,5 @@
 <?php
 
-use App\Livewire\Home;
 use App\Livewire\Planning;
 use App\Models\Account;
 use App\Models\Budget;
@@ -84,21 +83,4 @@ it('não aceita subcategoria nem categoria de receita no orçamento', function (
 
 it('aba de previsão mostra o gráfico', function () {
     Livewire::test(Planning::class)->set('tab', 'previsao')->assertSee('Saldo geral ao fim de cada mês')->assertSee('x-data="chart(', false);
-});
-
-it('Início mostra gráficos e orçamentos', function () {
-    Transaction::factory()->create(['account_id' => $this->account->id, 'category_id' => $this->market->id, 'amount' => 12000, 'date' => '2026-11-05']);
-    $this->service->set($this->food, 20000, null);
-
-    Livewire::test(Home::class)
-        ->assertSee('Despesas de novembro')->assertSee('Alimentação')
-        ->assertSee('Orçamentos')->assertSee('Receitas × despesas');
-});
-
-it('últimos lançamentos não mostram parcelas futuras do cartão', function () {
-    $card = CreditCard::create(['name' => 'C', 'brand' => 'visa', 'limit' => 900000, 'closing_day' => 3, 'due_day' => 10, 'color' => '#7c3aed']);
-    app(InvoiceService::class)->createPurchase($card, 'Geladeira', null, CarbonImmutable::today(), 300000, 3);
-
-    $recent = Livewire::test(Home::class)->viewData('recent');
-    expect($recent)->toHaveCount(1)->and($recent->first()['description'])->toBe('Geladeira');
 });

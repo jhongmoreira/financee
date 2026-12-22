@@ -4,17 +4,15 @@ namespace App\Livewire;
 
 use App\Models\Account;
 use App\Models\AccountCategory;
-use App\Models\Category;
 use App\Models\CreditCard;
-use App\Models\InvestmentPortfolio;
 use App\Models\Invoice;
 use App\Models\Transaction;
 use App\Models\Transfer;
 use App\Services\AccountBalanceService;
-use App\Services\BudgetService;
 use App\Services\InvestmentService;
 use App\Services\InvoiceService;
 use App\Services\MonthSummary;
+use App\Services\ReportService;
 use App\Support\Month;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
@@ -29,9 +27,6 @@ class Home extends Component
     /** Visão do card principal: "geral" (saldo geral) ou "patrimonio" (todas as contas + investimentos). */
     public string $balanceView = 'geral';
 
-    /** Tipo do gráfico Receitas × despesas: "line" (padrão) ou "bar". */
-    public string $historyChartType = 'line';
-
     /**
      * Categorias de contas marcadas no filtro do saldo (ids como texto; "0" = contas sem categoria).
      * Vazio = sem filtro.
@@ -43,7 +38,6 @@ class Home extends Component
     public function mount(): void
     {
         $this->balanceView = Auth::user()?->setting('home_balance_view') === 'patrimonio' ? 'patrimonio' : 'geral';
-        $this->historyChartType = Auth::user()?->setting('home_history_chart_type') === 'bar' ? 'bar' : 'line';
         $this->categoryFilter = $this->validCategoryFilter(Auth::user()?->setting('home_account_categories'));
     }
 
@@ -66,12 +60,6 @@ class Home extends Component
         Auth::user()?->updateSetting('home_balance_view', $this->balanceView);
     }
 
-    public function toggleHistoryChartType(): void
-    {
-        $this->historyChartType = $this->historyChartType === 'line' ? 'bar' : 'line';
-        Auth::user()?->updateSetting('home_history_chart_type', $this->historyChartType);
-    }
-
     #[On('entry-saved')]
     public function refresh(): void
     {
@@ -85,12 +73,18 @@ class Home extends Component
         $this->dispatch('toast', message: 'Marcado como efetivado.');
     }
 
-    public function render(MonthSummary $summary, InvoiceService $invoices, InvestmentService $investments, BudgetService $budgets): View
+    public function render(MonthSummary $summary, InvoiceService $invoices, InvestmentService $investments, ReportService $reports): View
     {
         $month = CarbonImmutable::today()->startOfMonth();
 
         $cards = CreditCard::query()->active()->ordered()->get();
         $currentInvoices = $cards->mapWithKeys(fn (CreditCard $c) => [$c->id => $invoices->currentInvoice($c)]);
+        $invoiceSummaries = $invoices->summaries($currentInvoices->values());
+        $invoicesTotal = (int) collect($invoiceSummaries)->sum('total');
+        $firstInvoice = $currentInvoices->first();
+        $invoicesMonthLabel = $firstInvoice
+            ? ucfirst($firstInvoice->due_date->locale('pt_BR')->translatedFormat('F'))
+            : ucfirst($month->locale('pt_BR')->translatedFormat('F'));
 
         // Faturas fechadas com saldo a pagar que vencem em até 7 dias (ou já venceram)
         $dueInvoices = Invoice::query()->with('creditCard')
@@ -121,30 +115,24 @@ class Home extends Component
             ->where('date', '<=', today()->addDays(7)->toDateString())
             ->orderBy('date')->limit(6)->get();
 
-        $recent = Transaction::query()->with(['category', 'account', 'creditCard'])->whereNotNull('paid_at')
-            ->where('date', '<=', today()->toDateString()) // parcelas futuras do cartão não são "últimos"
-            ->latest('date')->latest('id')->limit(5)->get();
-
         return view('livewire.home', [
             'monthLabel' => Month::label($month),
             'total' => $summary->currentTotal(),
             'projected' => $summary->projectedTotal($month),
-            'totals' => $summary->totals($month),
             'accounts' => Account::query()->active()->ordered()->with('institution')->get(),
             'cardsCount' => $cards->count(),
             'investedTotal' => $investments->totalValue(),
             'otherAccountsTotal' => $this->otherAccountsTotal(),
             'balanceFilter' => $this->balanceFilter(),
             'unread' => auth()->user()?->unreadNotifications()->count() ?? 0,
-            'categoryChart' => $this->categoryChart($budgets, $month),
-            'historyChart' => $this->historyChart($summary, $month),
-            'budgets' => $budgets->forMonth($month)->take(3),
-            'hasInvestments' => InvestmentPortfolio::query()->exists(),
+            'balanceChart' => $this->balanceChart($reports, $month),
             'cards' => $cards,
             'currentInvoices' => $currentInvoices,
-            'invoiceSummaries' => $invoices->summaries($currentInvoices->values()),
+            'invoiceSummaries' => $invoiceSummaries,
+            'invoicesTotal' => $invoicesTotal,
+            'invoicesMonthLabel' => $invoicesMonthLabel,
+            'hasTransactions' => Transaction::query()->exists(),
             'pending' => $invoiceRows->values()->concat($pending->map(fn (Transaction $t) => $this->row($t)))->sortBy(fn ($r) => $r['date']->toDateString())->values(),
-            'recent' => $recent->map(fn (Transaction $t) => $this->row($t)),
         ]);
     }
 
@@ -206,66 +194,39 @@ class Home extends Component
             ->sum(fn (int $id) => $balances[$id] ?? 0);
     }
 
-    /** @return array<string, mixed>|null rosca de despesas do mês por categoria */
-    private function categoryChart(BudgetService $budgets, CarbonImmutable $month): ?array
+    /** @return array<string, mixed> evolução do saldo efetivado nos últimos 6 meses (total e por conta) */
+    private function balanceChart(ReportService $reports, CarbonImmutable $month): array
     {
-        $spent = collect($budgets->spentByRoot($month))->map(fn (array $s) => $s['total'])->filter()->sortDesc();
+        $history = $reports->balanceHistory($month->subMonthsNoOverflow(5), CarbonImmutable::today());
+        $months = $history['months'];
+        $labels = array_map(fn ($m) => ucfirst($m['month']->locale('pt_BR')->translatedFormat('M/y')), $months);
 
-        if ($spent->isEmpty()) {
-            return null;
-        }
+        $datasets = [[
+            'label' => 'Total',
+            'data' => array_column($months, 'balance'),
+            'borderColor' => 'var(--ink)',
+            'backgroundColor' => 'var(--ink)',
+            'borderWidth' => 3,
+            'tension' => 0.3,
+            'pointRadius' => 3,
+        ]];
 
-        $categories = Category::query()->whereIn('id', $spent->keys())->get()->keyBy('id');
-        $top = $spent->take(6);
-        $others = $spent->slice(6)->sum();
-
-        $labels = $top->keys()->map(fn ($id) => $categories[$id]->name ?? '—')->all();
-        $colors = $top->keys()->map(fn ($id) => $categories[$id]->color ?? '#6b7280')->all();
-        $values = $top->values()->all();
-
-        if ($others > 0) {
-            $labels[] = 'Outras';
-            $colors[] = '#9ca3af';
-            $values[] = $others;
-        }
-
-        return [
-            'type' => 'doughnut',
-            'data' => ['labels' => $labels, 'datasets' => [['data' => $values, 'backgroundColor' => $colors, 'borderWidth' => 0]]],
-            'legendItems' => array_map(null, $labels, $colors, $values),
-            'total' => (int) $spent->sum(),
-        ];
-    }
-
-    /** @return array<string, mixed> histórico de receitas × despesas dos últimos 6 meses (linhas ou barras) */
-    private function historyChart(MonthSummary $summary, CarbonImmutable $month): array
-    {
-        $labels = $income = $expense = [];
-
-        for ($i = 5; $i >= 0; $i--) {
-            $m = $month->subMonthsNoOverflow($i);
-            $totals = $summary->totals($m);
-            $labels[] = ucfirst($m->locale('pt_BR')->translatedFormat('M'));
-            $income[] = $totals['income'];
-            $expense[] = $totals['expense'];
-        }
-
-        if ($this->historyChartType === 'bar') {
-            return [
-                'type' => 'bar',
-                'data' => ['labels' => $labels, 'datasets' => [
-                    ['label' => 'Receitas', 'data' => $income, 'backgroundColor' => 'var(--income)', 'borderRadius' => 4],
-                    ['label' => 'Despesas', 'data' => $expense, 'backgroundColor' => 'var(--expense)', 'borderRadius' => 4],
-                ]],
+        foreach ($history['accounts'] as $account) {
+            $datasets[] = [
+                'label' => $account['name'],
+                'data' => array_map(fn ($m) => $m['accounts'][$account['id']] ?? 0, $months),
+                'borderColor' => $account['color'],
+                'backgroundColor' => $account['color'],
+                'borderWidth' => 2,
+                'tension' => 0.3,
+                'pointRadius' => 2,
             ];
         }
 
         return [
             'type' => 'line',
-            'data' => ['labels' => $labels, 'datasets' => [
-                ['label' => 'Receitas', 'data' => $income, 'borderColor' => 'var(--income)', 'backgroundColor' => 'var(--income)', 'borderWidth' => 2.5, 'tension' => 0.3, 'pointRadius' => 3],
-                ['label' => 'Despesas', 'data' => $expense, 'borderColor' => 'var(--expense)', 'backgroundColor' => 'var(--expense)', 'borderWidth' => 2.5, 'tension' => 0.3, 'pointRadius' => 3],
-            ]],
+            'legend' => true,
+            'data' => ['labels' => $labels, 'datasets' => $datasets],
         ];
     }
 

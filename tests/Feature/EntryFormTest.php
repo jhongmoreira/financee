@@ -135,7 +135,7 @@ it('ignora tipo inválido vindo do navegador', function () {
     expect(Transaction::first()->type)->toBe('expense');
 });
 
-it('sugere as descrições recentes do mesmo tipo e meio, sem repetir', function () {
+it('sugere as descrições recentes do mesmo tipo entre contas e cartões, sem repetir', function () {
     $card = CreditCard::create(['name' => 'C', 'brand' => 'visa', 'limit' => 100000, 'closing_day' => 3, 'due_day' => 10, 'color' => '#7c3aed']);
     foreach (['Padaria' => '2026-11-01', 'Farmácia' => '2026-11-10', 'padaria ' => '2026-11-12', 'Mercado' => '2026-11-14'] as $desc => $date) {
         Transaction::factory()->create(['description' => $desc, 'account_id' => $this->account->id, 'date' => $date]);
@@ -144,10 +144,24 @@ it('sugere as descrições recentes do mesmo tipo e meio, sem repetir', function
     app(InvoiceService::class)->createPurchase($card, 'Netflix', null, CarbonImmutable::parse('2026-11-05'), 3990);
 
     $expense = Livewire::test(EntryForm::class)->call('open', 'expense')->viewData('suggestions');
-    expect($expense)->toBe(['Mercado', 'padaria ', 'Farmácia']);
+    expect($expense)->toBe(['Mercado', 'padaria ', 'Farmácia', 'Netflix'])
+        ->and(Livewire::test(EntryForm::class)->call('open', 'income')->viewData('suggestions'))->toBe(['Salário']);
+});
 
-    expect(Livewire::test(EntryForm::class)->call('open', 'income')->viewData('suggestions'))->toBe(['Salário'])
-        ->and(Livewire::test(EntryForm::class)->call('open', 'card')->viewData('suggestions'))->toBe(['Netflix']);
+it('troca automaticamente para o cartão ou conta usados na última vez', function () {
+    $card = CreditCard::create(['name' => 'Inter', 'brand' => 'mastercard', 'limit' => 200000, 'closing_day' => 3, 'due_day' => 10, 'color' => '#ec7000']);
+    app(InvoiceService::class)->createPurchase($card, 'Netflix', $this->food->id, CarbonImmutable::parse('2026-11-05'), 3990);
+    Transaction::factory()->create(['description' => 'Mercado', 'category_id' => $this->food->id, 'account_id' => $this->other->id, 'date' => '2026-11-10']);
+
+    Livewire::test(EntryForm::class)->call('open', 'expense')
+        ->set('description', 'Netflix')
+        ->assertSet('kind', 'card')
+        ->assertSet('credit_card_id', (string) $card->id)
+        ->assertSet('category_id', (string) $this->food->id)
+        ->assertSet('invoice_ref', '2026-12')
+        ->set('description', 'Mercado')
+        ->assertSet('kind', 'expense')
+        ->assertSet('account_id', (string) $this->other->id);
 });
 
 it('lançamentos futuros não entram nas descrições recentes', function () {
@@ -155,4 +169,41 @@ it('lançamentos futuros não entram nas descrições recentes', function () {
     Transaction::factory()->pending()->create(['description' => 'Aluguel futuro', 'account_id' => $this->account->id, 'date' => '2027-05-10']);
 
     expect(Livewire::test(EntryForm::class)->call('open', 'expense')->viewData('suggestions'))->toBe(['Café']);
+});
+
+it('seletor unificado alterna entre conta, cartão e estorno pela aba', function () {
+    $card = CreditCard::create(['name' => 'Inter', 'brand' => 'mastercard', 'limit' => 300000, 'closing_day' => 3, 'due_day' => 10, 'color' => '#ec7000']);
+
+    Livewire::test(EntryForm::class)
+        ->call('open', 'expense')
+        ->call('selectCard', (string) $card->id)
+        ->assertSet('kind', 'card')
+        ->assertSet('is_refund', false)
+        ->assertSet('credit_card_id', (string) $card->id)
+        ->assertSet('invoice_ref', '2026-12')
+        ->call('selectInvoice', '2027-01')
+        ->assertSet('invoice_ref', '2027-01')
+        ->call('selectTab', 'income')
+        ->assertSet('kind', 'card')
+        ->assertSet('is_refund', true)
+        ->call('selectAccount', (string) $this->account->id)
+        ->assertSet('kind', 'income')
+        ->assertSet('is_refund', false)
+        ->assertSet('account_id', (string) $this->account->id);
+});
+
+it('alterna pago/pendente e ajusta parcelas pelo stepper', function () {
+    Livewire::test(EntryForm::class)
+        ->call('open', 'expense')
+        ->assertSet('paid', true)
+        ->call('togglePaid')
+        ->assertSet('paid', false)
+        ->call('togglePaid')
+        ->assertSet('paid', true)
+        ->call('setRepeat', 'installments')
+        ->assertSet('installments', 2)
+        ->call('stepInstallments', -1)
+        ->assertSet('installments', 2)
+        ->call('stepInstallments', 3)
+        ->assertSet('installments', 5);
 });

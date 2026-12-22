@@ -199,7 +199,7 @@ it('saldo previsto do mês desconta fatura a vencer', function () {
 });
 
 it('exibe a Início com cartões', function () {
-    $this->get('/')->assertOk()->assertSee('Roxinho')->assertSee('Fatura Dez/26');
+    $this->get('/')->assertOk()->assertSee('Roxinho')->assertSee('Faturas de dezembro')->assertSee('Fatura atual (Venc. 10/12)');
 });
 
 it('em fatura aberta, pagar menos é adiantamento (não leva o restante)', function () {
