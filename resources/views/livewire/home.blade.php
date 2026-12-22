@@ -20,56 +20,84 @@
         </x-slot:actions>
     </x-ui.app-bar>
 
-    <div class="space-y-5 pt-2">
-        <div class="px-4">
-            <div class="rounded-3xl bg-gradient-to-br from-emerald-500 to-emerald-700 p-5 text-white shadow-lg shadow-emerald-900/20">
-                <div class="flex items-center justify-between gap-2">
+    <div class="space-y-4 px-4 pb-6 pt-2">
+        {{-- Card 1: Saldo geral / Patrimônio total + Minhas contas --}}
+        <x-ui.card class="p-4">
+            <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0 flex-1">
                     @if ($balanceFilter['active'])
-                        <p class="min-w-0 truncate text-sm text-white/80">{{ $balanceFilter['label'] }}</p>
+                        <p class="truncate text-xs text-muted">{{ $balanceFilter['label'] }}</p>
                     @else
-                        <button type="button" wire:click="toggleBalanceView" class="tap -mx-1 flex items-center gap-1.5 rounded-lg px-1 text-sm text-white/80 hover:text-white"
+                        <button type="button" wire:click="toggleBalanceView"
+                                class="tap -mx-1 flex items-center gap-1.5 rounded-lg px-1 text-xs font-medium text-muted hover:text-ink"
                                 aria-label="{{ $balanceView === 'geral' ? 'Mostrar patrimônio total' : 'Mostrar saldo geral' }}">
                             {{ $balanceView === 'geral' ? 'Saldo geral' : 'Patrimônio total' }}
-                            @svg('heroicon-m-arrows-right-left', 'size-4')
+                            @svg('heroicon-m-arrows-right-left', 'size-3.5')
                         </button>
                     @endif
-                    <button type="button" x-data @click="$dispatch('open-sheet', 'balance-filter')"
-                            @class(['tap -my-1 -mr-1.5 shrink-0 rounded-full p-1.5 hover:bg-white/15', 'bg-white/25 text-white' => $balanceFilter['active'], 'text-white/80' => ! $balanceFilter['active']])
-                            aria-label="Filtrar saldo por categoria de conta{{ $balanceFilter['active'] ? ' (filtro ativo)' : '' }}">
-                        @svg($balanceFilter['active'] ? 'heroicon-s-funnel' : 'heroicon-o-funnel', 'size-5')
-                    </button>
+
+                    @if ($balanceFilter['active'])
+                        <x-ui.money :value="$balanceFilter['total']" @class(['mt-0.5 block text-2xl font-bold tracking-tight', 'text-expense' => $balanceFilter['total'] < 0]) />
+                        <p class="mt-1 text-xs text-muted">
+                            Soma de {{ $balanceFilter['count'] }} {{ $balanceFilter['count'] === 1 ? 'conta' : 'contas' }} ·
+                            <button type="button" wire:click="clearCategoryFilter" class="font-semibold text-brand underline underline-offset-2">Limpar filtro</button>
+                        </p>
+                    @elseif ($balanceView === 'geral')
+                        <x-ui.money :value="$total" @class(['mt-0.5 block text-2xl font-bold tracking-tight', 'text-expense' => $total < 0]) />
+                        <p class="mt-1 text-xs text-muted">Previsto para o fim de {{ mb_strtolower($monthLabel) }}: <x-ui.money :value="$projected" class="font-semibold text-ink" /></p>
+                    @else
+                        <x-ui.money :value="$total + $otherAccountsTotal + $investedTotal" class="mt-0.5 block text-2xl font-bold tracking-tight" />
+                        <div class="mt-2 space-y-0.5 text-xs text-muted">
+                            <div class="flex justify-between gap-3"><span>Contas no saldo geral</span><x-ui.money :value="$total" class="font-semibold text-ink" /></div>
+                            @if ($otherAccountsTotal !== 0)
+                                <div class="flex justify-between gap-3"><span>Outras contas</span><x-ui.money :value="$otherAccountsTotal" class="font-semibold text-ink" /></div>
+                            @endif
+                            <div class="flex justify-between gap-3"><span>Investimentos</span><x-ui.money :value="$investedTotal" class="font-semibold text-ink" /></div>
+                        </div>
+                    @endif
                 </div>
-                @if ($balanceFilter['active'])
-                    <x-ui.money :value="$balanceFilter['total']" class="mt-1 block text-3xl font-bold" />
-                    <p class="mt-1 text-xs text-white/80">
-                        Soma de {{ $balanceFilter['count'] }} {{ $balanceFilter['count'] === 1 ? 'conta' : 'contas' }} ·
-                        <button type="button" wire:click="clearCategoryFilter" class="font-semibold text-white underline underline-offset-2">Limpar filtro</button>
-                    </p>
-                @elseif ($balanceView === 'geral')
-                    <x-ui.money :value="$total" class="mt-1 block text-3xl font-bold" />
-                    <p class="mt-1 text-xs text-white/80">Previsto para o fim de {{ mb_strtolower($monthLabel) }}: <x-ui.money :value="$projected" class="font-semibold text-white" /></p>
-                @else
-                    <x-ui.money :value="$total + $otherAccountsTotal + $investedTotal" class="mt-1 block text-3xl font-bold" />
-                    <div class="mt-2 space-y-0.5 text-xs text-white/85">
-                        <div class="flex justify-between gap-3"><span>Contas no saldo geral</span><x-ui.money :value="$total" class="font-semibold text-white" /></div>
-                        @if ($otherAccountsTotal !== 0)
-                            <div class="flex justify-between gap-3"><span>Outras contas</span><x-ui.money :value="$otherAccountsTotal" class="font-semibold text-white" /></div>
-                        @endif
-                        <div class="flex justify-between gap-3"><span>Investimentos</span><x-ui.money :value="$investedTotal" class="font-semibold text-white" /></div>
-                    </div>
-                @endif
-                <div class="mt-5 grid grid-cols-2 gap-3">
-                    <a href="{{ route('transactions', ['tipo' => 'income']) }}" wire:navigate class="tap rounded-2xl bg-white/15 p-3">
-                        <p class="flex items-center gap-1 text-xs text-white/80">@svg('heroicon-m-arrow-trending-up', 'size-4') Receitas do mês</p>
-                        <x-ui.money :value="$totals['income']" class="mt-0.5 block font-semibold" />
-                    </a>
-                    <a href="{{ route('transactions', ['tipo' => 'expense']) }}" wire:navigate class="tap rounded-2xl bg-white/15 p-3">
-                        <p class="flex items-center gap-1 text-xs text-white/80">@svg('heroicon-m-arrow-trending-down', 'size-4') Despesas do mês</p>
-                        <x-ui.money :value="$totals['expense']" class="mt-0.5 block font-semibold" />
-                    </a>
-                </div>
+
+                <button type="button" x-data @click="$dispatch('open-sheet', 'balance-filter')"
+                        @class([
+                            'tap -mr-1 -mt-1 shrink-0 rounded-full p-2 hover:bg-canvas',
+                            'bg-brand/15 text-brand' => $balanceFilter['active'],
+                            'text-muted' => ! $balanceFilter['active'],
+                        ])
+                        aria-label="Filtrar saldo por categoria de conta{{ $balanceFilter['active'] ? ' (filtro ativo)' : '' }}">
+                    @svg($balanceFilter['active'] ? 'heroicon-s-funnel' : 'heroicon-o-funnel', 'size-5')
+                </button>
             </div>
-        </div>
+
+            <hr class="my-4 border-line">
+
+            <h2 class="mb-2 text-sm font-semibold">Minhas contas</h2>
+
+            <div class="divide-y divide-line">
+                @foreach ($accounts as $account)
+                    @php
+                        $accBalance = $account->balance();
+                    @endphp
+                    <a href="{{ route('transactions', ['conta' => $account->id]) }}" wire:navigate wire:key="home-acc-{{ $account->id }}"
+                       class="tap -mx-2 flex items-center gap-3 rounded-xl px-2 py-2.5 hover:bg-card-hover">
+                        @if ($account->institution && $account->institution->type !== 'other')
+                            <x-ui.badge-avatar :color="$account->color" :text="$account->institution->short" class="size-9" />
+                        @else
+                            <x-ui.badge-avatar :color="$account->color" :icon="$account->typeIcon()" class="size-9" />
+                        @endif
+                        <span class="min-w-0 flex-1 leading-tight">
+                            <span class="block truncate font-medium">{{ $account->name }}</span>
+                            <span class="block truncate text-xs text-muted">{{ \App\Models\Account::TYPES[$account->type][0] ?? 'Conta' }}</span>
+                        </span>
+                        <x-ui.money :value="$accBalance" @class(['shrink-0 text-sm font-semibold', 'text-expense' => $accBalance < 0, 'text-sky-600 dark:text-sky-400' => $accBalance >= 0]) />
+                    </a>
+                @endforeach
+            </div>
+
+            <a href="{{ route('accounts') }}" wire:navigate
+               class="tap mt-3 block w-full rounded-xl border border-brand px-4 py-2.5 text-center text-sm font-semibold text-brand hover:bg-brand/10">
+                Gerenciar contas
+            </a>
+        </x-ui.card>
 
         <x-ui.bottom-sheet name="balance-filter" title="Filtrar saldo">
             @if ($balanceFilter['options'] === [])
@@ -97,8 +125,59 @@
             @endif
         </x-ui.bottom-sheet>
 
+        {{-- Card 2: Faturas + Meus cartões --}}
+        @if ($cards->isNotEmpty())
+            <x-ui.card class="p-4">
+                <div>
+                    <p class="text-xs font-medium text-muted">Faturas de {{ mb_strtolower($invoicesMonthLabel) }}</p>
+                    <x-ui.money :value="$invoicesTotal > 0 ? -$invoicesTotal : 0" @class(['mt-0.5 block text-2xl font-bold tracking-tight', 'text-expense' => $invoicesTotal > 0]) />
+                </div>
+
+                <hr class="my-4 border-line">
+
+                <h2 class="mb-3 text-sm font-semibold">Meus cartões</h2>
+
+                <div class="space-y-4">
+                    @foreach ($cards as $card)
+                        @php
+                            $inv = $currentInvoices[$card->id];
+                            $invTotal = $invoiceSummaries[$inv->id]['total'];
+                            $available = $card->availableLimit();
+                        @endphp
+                        <a href="{{ route('cards.invoice', $card) }}" wire:navigate wire:key="home-card-{{ $card->id }}"
+                           class="tap block space-y-2.5">
+                            <div class="flex items-center gap-3">
+                                <x-ui.badge-avatar :color="$card->color" icon="credit-card" class="size-9 rounded-xl" />
+                                <span class="min-w-0 flex-1 leading-tight">
+                                    <span class="block truncate font-medium">{{ $card->name }}</span>
+                                    <span class="block truncate text-xs text-muted">Cartão de crédito</span>
+                                </span>
+                            </div>
+
+                            <div class="grid grid-cols-2 gap-3 rounded-2xl bg-canvas p-3">
+                                <div class="min-w-0">
+                                    <p class="text-xs text-muted">Disponível</p>
+                                    <x-ui.money :value="$available" class="mt-0.5 block truncate text-sm font-semibold" />
+                                </div>
+                                <div class="min-w-0 text-right">
+                                    <p class="truncate text-xs text-muted">Fatura atual (Venc. {{ $inv->due_date->format('d/m') }})</p>
+                                    <x-ui.money :value="$invTotal > 0 ? -$invTotal : 0" @class(['mt-0.5 block truncate text-sm font-semibold', 'text-expense' => $invTotal > 0]) />
+                                </div>
+                            </div>
+                        </a>
+                    @endforeach
+                </div>
+
+                <a href="{{ route('cards') }}" wire:navigate
+                   class="tap mt-4 block w-full rounded-xl border border-brand px-4 py-2.5 text-center text-sm font-semibold text-brand hover:bg-brand/10">
+                    Gerenciar cartões
+                </a>
+            </x-ui.card>
+        @endif
+
+        {{-- Card 3: Contas a pagar e receber --}}
         @if ($pending->isNotEmpty())
-            <x-ui.section title="Contas a pagar e receber">
+            <x-ui.section title="Contas a pagar e receber" class="!px-0">
                 <x-ui.card class="divide-y divide-line overflow-hidden">
                     @foreach ($pending as $row)
                         <div wire:key="pending-{{ $row['kind'] }}-{{ $row['id'] }}"><x-ui.entry-row :row="$row" :show-pay="$row['kind'] === 'transaction'" /></div>
@@ -108,124 +187,17 @@
             </x-ui.section>
         @endif
 
-        @if ($categoryChart)
-            <x-ui.section title="Despesas de {{ mb_strtolower($monthLabel) }}">
-                <x-ui.card class="flex items-center gap-4 p-4">
-                    <div class="relative size-32 shrink-0">
-                        <x-ui.chart :config="$categoryChart" height="size-32" />
-                        <div class="pointer-events-none absolute inset-0 grid place-items-center text-center">
-                            <span><span class="block text-[10px] text-muted">Total</span><x-ui.money :value="$categoryChart['total']" class="text-xs font-semibold" /></span>
-                        </div>
-                    </div>
-                    <div class="min-w-0 flex-1 space-y-1.5 text-sm">
-                        @foreach ($categoryChart['legendItems'] as [$label, $color, $value])
-                            <div class="flex items-center gap-2">
-                                <span class="size-2.5 shrink-0 rounded-full" style="background-color: {{ $color }}"></span>
-                                <span class="min-w-0 flex-1 truncate">{{ $label }}</span>
-                                <x-ui.money :value="$value" class="text-xs text-muted" />
-                            </div>
-                        @endforeach
-                    </div>
-                </x-ui.card>
-            </x-ui.section>
-        @endif
-
-        @if ($budgets->isNotEmpty())
-            <x-ui.section title="Orçamentos">
-                <x-ui.card class="divide-y divide-line overflow-hidden">
-                    @foreach ($budgets as $row)
-                        <a href="{{ route('planning') }}" wire:navigate wire:key="hb-{{ $row['category']->id }}" class="tap block px-4 py-3 hover:bg-card-hover">
-                            <span class="flex items-center justify-between gap-3 text-sm">
-                                <span class="truncate font-medium">{{ $row['category']->name }}</span>
-                                <span class="text-xs text-muted"><x-ui.money :value="$row['spent']" /> / <x-ui.money :value="$row['budget']" /></span>
-                            </span>
-                            <x-ui.progress :pct="$row['pct']" class="mt-2" />
-                        </a>
-                    @endforeach
-                </x-ui.card>
-            </x-ui.section>
-        @endif
-
-        <x-ui.section title="Contas">
-            <x-ui.card class="divide-y divide-line overflow-hidden">
-                @foreach ($accounts as $account)
-                    <a href="{{ route('transactions', ['conta' => $account->id]) }}" wire:navigate wire:key="home-acc-{{ $account->id }}" class="tap flex items-center gap-3 px-4 py-3 hover:bg-card-hover">
-                        @if ($account->institution && $account->institution->type !== 'other')
-                            <x-ui.badge-avatar :color="$account->color" :text="$account->institution->short" class="size-9" />
-                        @else
-                            <x-ui.badge-avatar :color="$account->color" :icon="$account->typeIcon()" class="size-9" />
-                        @endif
-                        <span class="min-w-0 flex-1 truncate font-medium">{{ $account->name }}</span>
-                        <x-ui.money :value="$account->balance()" @class(['font-semibold', 'text-expense' => $account->balance() < 0]) />
-                    </a>
-                @endforeach
-                <x-ui.list-item icon="cog-6-tooth" label="Gerenciar contas" :href="route('accounts')" />
+        {{-- Card 4: Evolução do saldo (últimos 6 meses) --}}
+        <x-ui.section title="Evolução do saldo" class="!px-0">
+            <x-ui.card class="p-4">
+                <x-ui.chart :config="$balanceChart" height="h-56" />
             </x-ui.card>
         </x-ui.section>
 
-        @if ($cards->isNotEmpty())
-            <x-ui.section title="Cartões">
+        @if ($cardsCount === 0 || ! $hasTransactions)
+            <x-ui.section title="Primeiros passos" class="!px-0">
                 <x-ui.card class="divide-y divide-line overflow-hidden">
-                    @foreach ($cards as $card)
-                        @php($inv = $currentInvoices[$card->id])
-                        <a href="{{ route('cards.invoice', $card) }}" wire:navigate wire:key="home-card-{{ $card->id }}" class="tap flex items-center gap-3 px-4 py-3 hover:bg-card-hover">
-                            <x-ui.badge-avatar :color="$card->color" icon="credit-card" class="size-9" />
-                            <span class="min-w-0 flex-1">
-                                <span class="block truncate font-medium">{{ $card->name }}</span>
-                                <span class="block truncate text-sm text-muted">Fatura {{ $inv->shortLabel() }} · vence {{ $inv->due_date->format('d/m') }}</span>
-                            </span>
-                            <x-ui.money :value="$invoiceSummaries[$inv->id]['total']" class="font-semibold" />
-                        </a>
-                    @endforeach
-                </x-ui.card>
-            </x-ui.section>
-        @endif
-
-        @if ($hasInvestments)
-            <div class="px-4">
-                <a href="{{ route('investments') }}" wire:navigate class="tap flex items-center gap-3 rounded-2xl border border-line bg-card p-4 hover:bg-card-hover">
-                    <x-ui.badge-avatar color="#4f46e5" icon="arrow-trending-up" class="size-10" />
-                    <span class="min-w-0 flex-1">
-                        <span class="block font-medium">Investimentos</span>
-                        <span class="block text-xs text-muted">Separado do saldo geral</span>
-                    </span>
-                    <x-ui.money :value="$investedTotal" class="font-semibold" />
-                    @svg('heroicon-o-chevron-right', 'size-5 text-muted')
-                </a>
-            </div>
-        @endif
-
-        @if (array_sum($historyChart['data']['datasets'][0]['data']) + array_sum($historyChart['data']['datasets'][1]['data']) > 0)
-            <x-ui.section title="Receitas × despesas">
-                <x-slot:action>
-                    <button type="button" wire:click="toggleHistoryChartType"
-                            class="tap -my-1 -mr-1 rounded-lg p-1 text-muted hover:bg-card hover:text-ink"
-                            title="{{ $historyChartType === 'line' ? 'Ver em barras' : 'Ver em linhas' }}"
-                            aria-label="{{ $historyChartType === 'line' ? 'Alternar para gráfico de barras' : 'Alternar para gráfico de linhas' }}">
-                        @svg($historyChartType === 'line' ? 'heroicon-o-chart-bar' : 'heroicon-o-presentation-chart-line', 'size-4')
-                    </button>
-                </x-slot:action>
-                <x-ui.card class="p-4">
-                    <x-ui.chart :config="$historyChart" height="h-48" />
-                </x-ui.card>
-            </x-ui.section>
-        @endif
-
-        @if ($recent->isNotEmpty())
-            <x-ui.section title="Últimos lançamentos">
-                <x-ui.card class="divide-y divide-line overflow-hidden">
-                    @foreach ($recent as $row)
-                        <div wire:key="recent-{{ $row['id'] }}"><x-ui.entry-row :row="$row" :show-pay="false" /></div>
-                    @endforeach
-                    <x-ui.list-item icon="list-bullet" label="Ver extrato completo" :href="route('transactions')" />
-                </x-ui.card>
-            </x-ui.section>
-        @endif
-
-        @if ($cardsCount === 0 || $recent->isEmpty())
-            <x-ui.section title="Primeiros passos">
-                <x-ui.card class="divide-y divide-line overflow-hidden">
-                    @if ($recent->isEmpty())
+                    @if (! $hasTransactions)
                         <x-ui.list-item icon="plus" label="Registre seu primeiro lançamento" description="Toque no + para lançar uma despesa ou receita"
                             x-data @click="$dispatch('open-sheet', 'entry-form'); $dispatch('open-entry', { kind: 'expense' })" :chevron="true" />
                     @endif
