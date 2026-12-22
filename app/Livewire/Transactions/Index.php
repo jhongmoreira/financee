@@ -51,6 +51,8 @@ class Index extends Component
     /** Ordem da lista: asc (do 1º dia ao último — padrão) | desc. Salva nas preferências do usuário. */
     public string $order = 'asc';
 
+    public int $real_balance = 0;
+
     public function mount(): void
     {
         $this->order = Auth::user()?->setting('statement_order') === 'desc' ? 'desc' : 'asc';
@@ -78,6 +80,49 @@ class Index extends Component
         $this->reset('type', 'account', 'category', 'status', 'search');
     }
 
+    public function openAdjustBalance(): void
+    {
+        if ($this->account === '') {
+            return;
+        }
+
+        $account = Account::findOrFail((int) $this->account);
+
+        $this->resetValidation('real_balance');
+        $this->real_balance = $account->balance();
+
+        $this->dispatch('open-sheet', 'adjust-balance');
+    }
+
+    /** Cria um lançamento de ajuste para o saldo do app bater com o do banco. */
+    public function adjustBalance(): void
+    {
+        if ($this->account === '') {
+            return;
+        }
+
+        $account = Account::findOrFail((int) $this->account);
+        $this->validate(['real_balance' => ['required', 'integer', 'between:-100000000000,100000000000']]);
+
+        $difference = $this->real_balance - $account->balance();
+
+        if ($difference !== 0) {
+            Transaction::create([
+                'type' => $difference > 0 ? 'income' : 'expense',
+                'description' => 'Ajuste de saldo',
+                'amount' => abs($difference),
+                'date' => today(),
+                'paid_at' => today(),
+                'account_id' => $account->id,
+                'is_adjustment' => true,
+            ]);
+        }
+
+        $this->dispatch('close-sheet', 'adjust-balance');
+        $this->dispatch('entry-saved');
+        $this->dispatch('toast', message: $difference === 0 ? 'O saldo já estava correto.' : 'Saldo ajustado.');
+    }
+
     public function togglePaid(string $kind, int $id): void
     {
         $model = $kind === 'transfer' ? Transfer::findOrFail($id) : Transaction::findOrFail($id);
@@ -97,12 +142,14 @@ class Index extends Component
     {
         $month = Month::parse($this->month);
         $rows = $this->rows($month);
+        $selectedAccount = $this->account !== '' ? Account::find((int) $this->account) : null;
 
         return view('livewire.transactions.index', [
             'monthLabel' => Month::label($month),
             'groups' => $rows->groupBy(fn (array $row): string => $row['day']),
             'totals' => $summary->totals($month, $this->account !== '' ? (int) $this->account : null),
             'accounts' => Account::query()->ordered()->pluck('name', 'id')->all(),
+            'selectedAccount' => $selectedAccount,
             'categories' => Category::query()->roots()->with('children')->orderBy('type')->orderBy('sort_order')->get(),
             'activeFilters' => collect([$this->type, $this->account, $this->category, $this->status, $this->search])->filter()->count(),
         ]);
