@@ -10,7 +10,7 @@
             // iOS Safari/PWA só sobe o teclado se focus() rodar no mesmo gesto síncrono de toque
             // e com o input visível (sem display: none do x-show).
             if (getComputedStyle(panel).display === 'none') {
-                panel.style.display = 'block';
+                panel.style.display = '';
             }
             panel.scrollTop = 0;
             field.focus({ preventScroll: true });
@@ -298,7 +298,7 @@
                         <div class="relative px-5 py-3.5" x-on:click.outside="invoiceOpen = false">
                             <p class="mb-1.5 text-xs font-medium text-muted">{{ $tab === 'income' ? 'Recebido em' : 'Pago com' }}</p>
                             <div class="flex items-center justify-between gap-3">
-                                <button type="button" @click="openWallet('all')" class="tap flex min-w-0 flex-1 items-center gap-3 text-left">
+                                <button type="button" @click="openWallet(@js($editingId && ($planId || $recurrenceId) ? ($kind === 'card' ? 'cards' : 'accounts') : 'all'))" class="tap flex min-w-0 flex-1 items-center gap-3 text-left">
                                     @if ($kind === 'card' && $selectedCard)
                                         <x-ui.badge-avatar :color="$selectedCard->color" icon="credit-card" class="size-8 rounded-xl" />
                                         <span class="min-w-0 flex-1 truncate font-medium">{{ $selectedCard->name }}</span>
@@ -466,7 +466,7 @@
             </div>
 
             {{-- Botão circular flutuante de salvar --}}
-            <div class="pointer-events-none fixed inset-x-0 bottom-4 z-10 flex justify-center lg:absolute">
+            <div class="pointer-events-none fixed inset-x-0 bottom-4 mb-safe z-10 flex justify-center lg:absolute lg:mb-0">
                 <button type="submit" aria-label="{{ $editingId ? 'Salvar alterações' : 'Salvar lançamento' }}"
                         class="tap pointer-events-auto grid size-14 place-items-center rounded-full bg-brand text-white shadow-lg shadow-emerald-900/25 hover:bg-brand-strong">
                     @svg('heroicon-m-check', 'size-7')
@@ -478,7 +478,7 @@
     {{-- Sub-sheet: Seletor unificado de contas e cartões --}}
     <x-ui.bottom-sheet name="entry-wallet" title="Selecione uma carteira" z-index="z-[60]">
         <div class="space-y-5">
-            <div>
+            <div x-show="walletMode !== 'cards'">
                 <p class="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">Contas</p>
                 <div class="divide-y divide-line">
                     @forelse ($accountModels as $accItem)
@@ -506,7 +506,7 @@
                 </div>
             </div>
 
-            <div x-show="walletMode === 'all'">
+            <div x-show="walletMode === 'all' || walletMode === 'cards'">
                 <p class="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">Cartões de crédito</p>
                 <div class="divide-y divide-line">
                     @forelse ($cardModels as $cardItem)

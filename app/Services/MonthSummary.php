@@ -28,9 +28,7 @@ class MonthSummary
                                   WHEN credit_card_id IS NOT NULL AND type = 'expense' THEN amount
                                   WHEN credit_card_id IS NOT NULL AND type = 'income' THEN -amount END), 0) AS expense,
                 COALESCE(SUM(CASE WHEN credit_card_id IS NULL AND type = 'income' AND paid_at IS NOT NULL THEN amount END), 0) AS income_paid,
-                COALESCE(SUM(CASE WHEN credit_card_id IS NULL AND type = 'expense' AND paid_at IS NOT NULL THEN amount
-                                  WHEN credit_card_id IS NOT NULL AND type = 'expense' THEN amount
-                                  WHEN credit_card_id IS NOT NULL AND type = 'income' THEN -amount END), 0) AS expense_paid
+                COALESCE(SUM(CASE WHEN credit_card_id IS NULL AND type = 'expense' AND paid_at IS NOT NULL THEN amount END), 0) AS expense_paid
             ")->first();
 
         $income = (int) $row?->getAttribute('income');
@@ -40,9 +38,27 @@ class MonthSummary
             'income' => $income,
             'expense' => $expense,
             'income_paid' => (int) $row?->getAttribute('income_paid'),
-            'expense_paid' => (int) $row?->getAttribute('expense_paid'),
+            'expense_paid' => (int) $row?->getAttribute('expense_paid') + ($accountId === null ? $this->paidCardExpenses($month) : 0),
             'balance' => $income - $expense,
         ];
+    }
+
+    /**
+     * Parte já paga das compras no cartão cujas faturas vencem no mês. Compra no cartão
+     * só vira saída efetivada quando a fatura é paga; o pagamento abate primeiro o saldo
+     * que veio da fatura anterior e depois as compras desta fatura.
+     */
+    private function paidCardExpenses(CarbonImmutable $month): int
+    {
+        $invoices = Invoice::query()
+            ->whereBetween('due_date', [$month->startOfMonth()->toDateString(), $month->endOfMonth()->toDateString()])
+            ->get();
+
+        return (int) collect($this->invoices->summaries($invoices))->sum(function (array $s): int {
+            $net = $s['purchases'] - $s['refunds'];
+
+            return $net > 0 ? max(0, min($net, $s['paid'] - $s['carried_in'])) : 0;
+        });
     }
 
     /** Saldo geral atual (contas ativas marcadas para o total). */

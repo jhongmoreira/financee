@@ -157,7 +157,8 @@ class RecurrenceService
 
     /**
      * Ocorrências virtuais (sem gravar no banco) de fixos que caem em $month
-     * além do que já foi materializado (generated_until).
+     * além do que já foi materializado (generated_until). No cartão, respeita
+     * o mês de vencimento da fatura para nunca duplicar nem deslocar cobranças.
      *
      * @return Collection<int, array{recurrence: Recurrence, date: CarbonImmutable}>
      */
@@ -172,7 +173,8 @@ class RecurrenceService
 
         $recurrences = Recurrence::query()->with(['category', 'account', 'creditCard'])
             ->where('start_date', '<=', $end->toDateString())
-            ->where(fn ($q) => $q->whereNull('end_date')->orWhere('end_date', '>=', $start->toDateString()))
+            ->whereDoesntHave('account', fn ($q) => $q->whereNotNull('archived_at'))
+            ->whereDoesntHave('creditCard', fn ($q) => $q->whereNotNull('archived_at'))
             ->when($accountId, fn ($q) => $q->where('account_id', $accountId))
             ->get();
 
@@ -180,24 +182,41 @@ class RecurrenceService
         $out = collect();
 
         foreach ($recurrences as $recurrence) {
-            $minDate = $recurrence->generated_until
-                ? $recurrence->generated_until->addDay()->startOfDay()->max($start)
-                : $start;
+            $minPurchase = $recurrence->generated_until
+                ? $recurrence->generated_until->addDay()->startOfDay()
+                : $recurrence->start_date->startOfDay();
 
-            if ($recurrence->end_date && $recurrence->end_date->lessThan($minDate)) {
+            // Compra no cartão até ~2 meses antes pode vencer em $month
+            $searchFrom = $recurrence->credit_card_id
+                ? $start->subMonthsNoOverflow(2)->max($minPurchase)
+                : $start->max($minPurchase);
+
+            if ($recurrence->end_date && $recurrence->end_date->lessThan($searchFrom)) {
                 continue;
             }
 
-            $maxDate = $recurrence->end_date && $recurrence->end_date->lessThan($end) ? $recurrence->end_date : $end;
-            $n = $this->firstOccurrenceIndexOnOrAfter($recurrence, $minDate);
+            $maxPurchase = $recurrence->end_date && $recurrence->end_date->lessThan($end) ? $recurrence->end_date->startOfDay() : $end;
+            if ($searchFrom->greaterThan($maxPurchase)) {
+                continue;
+            }
 
-            for ($i = $n; $i < $n + 10; $i++) {
-                $date = $recurrence->occurrence($i);
-                if ($date->greaterThan($maxDate)) {
+            $n = $this->firstOccurrenceIndexOnOrAfter($recurrence, $searchFrom);
+
+            for ($i = $n; $i < $n + 16; $i++) {
+                $purchaseDate = $recurrence->occurrence($i);
+                if ($purchaseDate->greaterThan($maxPurchase)) {
                     break;
                 }
-                if ($date->greaterThanOrEqualTo($minDate)) {
-                    $out->push(['recurrence' => $recurrence, 'date' => $date]);
+                if ($purchaseDate->lessThan($minPurchase)) {
+                    continue;
+                }
+
+                $effectiveDate = $recurrence->creditCard
+                    ? $this->invoices->dueDateFor($recurrence->creditCard, $purchaseDate)
+                    : $purchaseDate;
+
+                if ($effectiveDate->betweenIncluded($start, $end)) {
+                    $out->push(['recurrence' => $recurrence, 'date' => $effectiveDate]);
                 }
             }
         }
@@ -220,8 +239,10 @@ class RecurrenceService
             return ['income' => 0, 'expense' => 0, 'net' => 0];
         }
 
-        $recurrences = Recurrence::query()
+        $recurrences = Recurrence::query()->with('creditCard')
             ->where('start_date', '<=', $end->toDateString())
+            ->whereDoesntHave('account', fn ($q) => $q->whereNotNull('archived_at'))
+            ->whereDoesntHave('creditCard', fn ($q) => $q->whereNotNull('archived_at'))
             ->when($accountIds !== null, function ($q) use ($accountIds, $includeCards) {
                 $q->where(function ($q) use ($accountIds, $includeCards) {
                     if ($accountIds !== []) {
@@ -234,25 +255,31 @@ class RecurrenceService
                     }
                 });
             })
-            ->get(['id', 'type', 'amount', 'frequency', 'start_date', 'end_date', 'generated_until', 'credit_card_id']);
+            ->get();
 
         $income = 0;
         $expense = 0;
 
         foreach ($recurrences as $recurrence) {
-            $minDate = $recurrence->generated_until
+            $minPurchase = $recurrence->generated_until
                 ? $recurrence->generated_until->addDay()->startOfDay()
                 : $recurrence->start_date->startOfDay();
-            $maxDate = $recurrence->end_date && $recurrence->end_date->lessThan($end) ? $recurrence->end_date->startOfDay() : $end;
+            $maxPurchase = $recurrence->end_date && $recurrence->end_date->lessThan($end) ? $recurrence->end_date->startOfDay() : $end;
 
-            if ($minDate->greaterThan($maxDate)) {
+            if ($minPurchase->greaterThan($maxPurchase)) {
                 continue;
             }
 
-            $first = $this->firstOccurrenceIndexOnOrAfter($recurrence, $minDate);
-            $last = $this->lastOccurrenceIndexOnOrBefore($recurrence, $maxDate);
-            $count = $last >= $first ? ($last - $first + 1) : 0;
+            $first = $this->firstOccurrenceIndexOnOrAfter($recurrence, $minPurchase);
+            $last = $this->lastOccurrenceIndexOnOrBefore($recurrence, $maxPurchase);
 
+            if ($recurrence->creditCard) {
+                while ($last >= $first && $this->invoices->dueDateFor($recurrence->creditCard, $recurrence->occurrence($last))->greaterThan($end)) {
+                    $last--;
+                }
+            }
+
+            $count = $last >= $first ? ($last - $first + 1) : 0;
             if ($count === 0) {
                 continue;
             }
