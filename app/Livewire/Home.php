@@ -29,6 +29,9 @@ class Home extends Component
     /** Visão do card principal: "geral" (saldo geral) ou "patrimonio" (todas as contas + investimentos). */
     public string $balanceView = 'geral';
 
+    /** Tipo do gráfico Receitas × despesas: "line" (padrão) ou "bar". */
+    public string $historyChartType = 'line';
+
     /**
      * Categorias de contas marcadas no filtro do saldo (ids como texto; "0" = contas sem categoria).
      * Vazio = sem filtro.
@@ -40,6 +43,7 @@ class Home extends Component
     public function mount(): void
     {
         $this->balanceView = Auth::user()?->setting('home_balance_view') === 'patrimonio' ? 'patrimonio' : 'geral';
+        $this->historyChartType = Auth::user()?->setting('home_history_chart_type') === 'bar' ? 'bar' : 'line';
         $this->categoryFilter = $this->validCategoryFilter(Auth::user()?->setting('home_account_categories'));
     }
 
@@ -60,6 +64,12 @@ class Home extends Component
     {
         $this->balanceView = $this->balanceView === 'geral' ? 'patrimonio' : 'geral';
         Auth::user()?->updateSetting('home_balance_view', $this->balanceView);
+    }
+
+    public function toggleHistoryChartType(): void
+    {
+        $this->historyChartType = $this->historyChartType === 'line' ? 'bar' : 'line';
+        Auth::user()?->updateSetting('home_history_chart_type', $this->historyChartType);
     }
 
     #[On('entry-saved')]
@@ -227,7 +237,7 @@ class Home extends Component
         ];
     }
 
-    /** @return array<string, mixed> barras de receitas × despesas dos últimos 6 meses */
+    /** @return array<string, mixed> histórico de receitas × despesas dos últimos 6 meses (linhas ou barras) */
     private function historyChart(MonthSummary $summary, CarbonImmutable $month): array
     {
         $labels = $income = $expense = [];
@@ -240,11 +250,21 @@ class Home extends Component
             $expense[] = $totals['expense'];
         }
 
+        if ($this->historyChartType === 'bar') {
+            return [
+                'type' => 'bar',
+                'data' => ['labels' => $labels, 'datasets' => [
+                    ['label' => 'Receitas', 'data' => $income, 'backgroundColor' => 'var(--income)', 'borderRadius' => 4],
+                    ['label' => 'Despesas', 'data' => $expense, 'backgroundColor' => 'var(--expense)', 'borderRadius' => 4],
+                ]],
+            ];
+        }
+
         return [
-            'type' => 'bar',
+            'type' => 'line',
             'data' => ['labels' => $labels, 'datasets' => [
-                ['label' => 'Receitas', 'data' => $income, 'backgroundColor' => 'var(--income)', 'borderRadius' => 4],
-                ['label' => 'Despesas', 'data' => $expense, 'backgroundColor' => 'var(--expense)', 'borderRadius' => 4],
+                ['label' => 'Receitas', 'data' => $income, 'borderColor' => 'var(--income)', 'backgroundColor' => 'var(--income)', 'borderWidth' => 2.5, 'tension' => 0.3, 'pointRadius' => 3],
+                ['label' => 'Despesas', 'data' => $expense, 'borderColor' => 'var(--expense)', 'backgroundColor' => 'var(--expense)', 'borderWidth' => 2.5, 'tension' => 0.3, 'pointRadius' => 3],
             ]],
         ];
     }

@@ -197,6 +197,14 @@
 
         @if (array_sum($historyChart['data']['datasets'][0]['data']) + array_sum($historyChart['data']['datasets'][1]['data']) > 0)
             <x-ui.section title="Receitas × despesas">
+                <x-slot:action>
+                    <button type="button" wire:click="toggleHistoryChartType"
+                            class="tap -my-1 -mr-1 rounded-lg p-1 text-muted hover:bg-card hover:text-ink"
+                            title="{{ $historyChartType === 'line' ? 'Ver em barras' : 'Ver em linhas' }}"
+                            aria-label="{{ $historyChartType === 'line' ? 'Alternar para gráfico de barras' : 'Alternar para gráfico de linhas' }}">
+                        @svg($historyChartType === 'line' ? 'heroicon-o-chart-bar' : 'heroicon-o-presentation-chart-line', 'size-4')
+                    </button>
+                </x-slot:action>
                 <x-ui.card class="p-4">
                     <x-ui.chart :config="$historyChart" height="h-48" />
                 </x-ui.card>
