@@ -65,3 +65,22 @@ it('exibe contas a pagar e receber antes do gráfico de evolução do saldo', fu
     Livewire::test(Home::class)
         ->assertSeeInOrder(['Minhas contas', 'Meus cartões', 'Contas a pagar e receber', 'Evolução do saldo']);
 });
+
+it('usa o saldo previsto para o fim do mês no último ponto de evolução do saldo', function () {
+    Transaction::factory()->pending()->create([
+        'account_id' => $this->account->id,
+        'type' => 'income',
+        'amount' => 300000,
+        'description' => 'Salário fim do mês',
+        'date' => today()->endOfMonth(),
+    ]);
+
+    Livewire::test(Home::class)
+        ->assertViewHas('balanceChart', function (array $chart) {
+            $labels = $chart['data']['labels'];
+            $data = $chart['data']['datasets'][0]['data'];
+
+            return str_ends_with($labels[5], '(prev.)')
+                && $data[5] === 400000; // 1000 inicial + 3000 previsto
+        });
+});
