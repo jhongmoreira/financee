@@ -22,6 +22,7 @@ class ActivityLogger
         'Category' => 'Categoria', 'Recurrence' => 'Lançamento fixo', 'Budget' => 'Orçamento', 'Invoice' => 'Fatura',
         'InvoicePayment' => 'Pagamento de fatura', 'InstallmentPlan' => 'Parcelamento', 'Transfer' => 'Transferência',
         'InvestmentAsset' => 'Ativo', 'InvestmentMovement' => 'Movimentação de investimento', 'InvestmentPortfolio' => 'Carteira de investimentos',
+        'McpToken' => 'Token MCP',
     ];
 
     /** Campos que não contam como "edição" (mudam sozinhos). */
