@@ -44,7 +44,7 @@ it('seeder de demonstração gera dados consistentes e todas as telas abrem', fu
     $user = User::where('email', 'demo@financee.test')->firstOrFail();
     $this->actingAs($user);
 
-    foreach (['/', '/lancamentos', '/planejamento', '/planejamento?aba=previsao', '/mais', '/perfil', '/contas', '/cartoes', '/categorias',
+    foreach (['/', '/lancamentos', '/planejamento', '/mais', '/perfil', '/contas', '/cartoes', '/categorias',
         '/fixos', '/investimentos', '/relatorios', '/relatorios?relatorio=evolucao', '/relatorios?relatorio=saldo', '/relatorios?relatorio=cartoes', '/notificacoes'] as $url) {
         $this->get($url)->assertOk();
     }

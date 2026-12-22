@@ -54,7 +54,7 @@ it('mostra transferências e marca pendente como pago', function () {
     $t = Transaction::factory()->pending()->create(['description' => 'Luz', 'account_id' => $this->account->id, 'date' => '2026-11-10']);
 
     Livewire::test(Index::class)
-        ->assertSee('Nubank → Poupança')
+        ->assertSee('de Nubank para Poupança')
         ->call('togglePaid', 'transaction', $t->id);
 
     expect($t->fresh()->paid_at->toDateString())->toBe('2026-11-10');

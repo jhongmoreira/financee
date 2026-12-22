@@ -186,7 +186,7 @@ it('relatório por categoria conta o cartão no mês da fatura', function () {
 it('lista cartões com fatura atual e não exclui cartão com compras', function () {
     app(InvoiceService::class)->createPurchase($this->card, 'X', null, CarbonImmutable::today(), 5000);
 
-    Livewire::test(CardsIndex::class)->assertSee('Fatura Dez/26')->assertSee('R$ 50,00')
+    Livewire::test(CardsIndex::class)->assertSee('Fatura atual')->assertSee('R$ 50,00')
         ->call('edit', $this->card->id)->call('delete')->assertDispatched('toast');
 
     expect(CreditCard::find($this->card->id))->not->toBeNull();

@@ -7,6 +7,7 @@ use App\Models\InstallmentPlan;
 use App\Models\Recurrence;
 use App\Models\Transaction;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -152,6 +153,161 @@ class RecurrenceService
 
             return $plan;
         });
+    }
+
+    /**
+     * Ocorrências virtuais (sem gravar no banco) de fixos que caem em $month
+     * além do que já foi materializado (generated_until).
+     *
+     * @return Collection<int, array{recurrence: Recurrence, date: CarbonImmutable}>
+     */
+    public function virtualOccurrencesForMonth(CarbonImmutable $month, ?int $accountId = null): Collection
+    {
+        $start = $month->startOfMonth()->startOfDay();
+        $end = $month->endOfMonth()->startOfDay();
+
+        if ($end->lessThanOrEqualTo(self::horizon())) {
+            return collect();
+        }
+
+        $recurrences = Recurrence::query()->with(['category', 'account', 'creditCard'])
+            ->where('start_date', '<=', $end->toDateString())
+            ->where(fn ($q) => $q->whereNull('end_date')->orWhere('end_date', '>=', $start->toDateString()))
+            ->when($accountId, fn ($q) => $q->where('account_id', $accountId))
+            ->get();
+
+        /** @var Collection<int, array{recurrence: Recurrence, date: CarbonImmutable}> $out */
+        $out = collect();
+
+        foreach ($recurrences as $recurrence) {
+            $minDate = $recurrence->generated_until
+                ? $recurrence->generated_until->addDay()->startOfDay()->max($start)
+                : $start;
+
+            if ($recurrence->end_date && $recurrence->end_date->lessThan($minDate)) {
+                continue;
+            }
+
+            $maxDate = $recurrence->end_date && $recurrence->end_date->lessThan($end) ? $recurrence->end_date : $end;
+            $n = $this->firstOccurrenceIndexOnOrAfter($recurrence, $minDate);
+
+            for ($i = $n; $i < $n + 10; $i++) {
+                $date = $recurrence->occurrence($i);
+                if ($date->greaterThan($maxDate)) {
+                    break;
+                }
+                if ($date->greaterThanOrEqualTo($minDate)) {
+                    $out->push(['recurrence' => $recurrence, 'date' => $date]);
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Soma virtual (receitas, despesas e líquido) de fixos ainda não materializados
+     * até $until, usando contagem matemática direta sem iterar desde start_date.
+     *
+     * @param  list<int>|null  $accountIds  quando informado, restringe às contas indicadas (+ cartões ativos se $includeCards)
+     * @return array{income: int, expense: int, net: int}
+     */
+    public function virtualTotalsBetween(CarbonImmutable $until, ?array $accountIds = null, bool $includeCards = true): array
+    {
+        $end = $until->startOfDay();
+
+        if ($end->lessThanOrEqualTo(self::horizon())) {
+            return ['income' => 0, 'expense' => 0, 'net' => 0];
+        }
+
+        $recurrences = Recurrence::query()
+            ->where('start_date', '<=', $end->toDateString())
+            ->when($accountIds !== null, function ($q) use ($accountIds, $includeCards) {
+                $q->where(function ($q) use ($accountIds, $includeCards) {
+                    if ($accountIds !== []) {
+                        $q->whereIn('account_id', $accountIds);
+                    } else {
+                        $q->whereRaw('1 = 0');
+                    }
+                    if ($includeCards) {
+                        $q->orWhereHas('creditCard', fn ($c) => $c->whereNull('archived_at'));
+                    }
+                });
+            })
+            ->get(['id', 'type', 'amount', 'frequency', 'start_date', 'end_date', 'generated_until', 'credit_card_id']);
+
+        $income = 0;
+        $expense = 0;
+
+        foreach ($recurrences as $recurrence) {
+            $minDate = $recurrence->generated_until
+                ? $recurrence->generated_until->addDay()->startOfDay()
+                : $recurrence->start_date->startOfDay();
+            $maxDate = $recurrence->end_date && $recurrence->end_date->lessThan($end) ? $recurrence->end_date->startOfDay() : $end;
+
+            if ($minDate->greaterThan($maxDate)) {
+                continue;
+            }
+
+            $first = $this->firstOccurrenceIndexOnOrAfter($recurrence, $minDate);
+            $last = $this->lastOccurrenceIndexOnOrBefore($recurrence, $maxDate);
+            $count = $last >= $first ? ($last - $first + 1) : 0;
+
+            if ($count === 0) {
+                continue;
+            }
+
+            $sum = $count * $recurrence->amount;
+            if ($recurrence->type === 'income' && ! $recurrence->credit_card_id) {
+                $income += $sum;
+            } else {
+                $expense += $sum;
+            }
+        }
+
+        return ['income' => $income, 'expense' => $expense, 'net' => $income - $expense];
+    }
+
+    private function firstOccurrenceIndexOnOrAfter(Recurrence $recurrence, CarbonImmutable $target): int
+    {
+        $start = $recurrence->start_date->startOfDay();
+        if ($target->lessThanOrEqualTo($start)) {
+            return 0;
+        }
+
+        [, $months, $days] = Recurrence::FREQUENCIES[$recurrence->frequency] ?? Recurrence::FREQUENCIES['monthly'];
+
+        if ($months === 0) {
+            return (int) ceil($start->diffInDays($target) / max(1, $days));
+        }
+
+        $approx = max(0, (int) floor($start->diffInMonths($target) / $months) - 1);
+        while ($recurrence->occurrence($approx)->lessThan($target)) {
+            $approx++;
+        }
+
+        return $approx;
+    }
+
+    private function lastOccurrenceIndexOnOrBefore(Recurrence $recurrence, CarbonImmutable $target): int
+    {
+        $start = $recurrence->start_date->startOfDay();
+        if ($target->lessThan($start)) {
+            return -1;
+        }
+
+        [, $months, $days] = Recurrence::FREQUENCIES[$recurrence->frequency] ?? Recurrence::FREQUENCIES['monthly'];
+
+        if ($months === 0) {
+            return (int) floor($start->diffInDays($target) / max(1, $days));
+        }
+
+        $approx = max(0, (int) floor($start->diffInMonths($target) / $months) + 1);
+        while ($approx >= 0 && $recurrence->occurrence($approx)->greaterThan($target)) {
+            $approx--;
+        }
+
+        return $approx;
     }
 
     private function createOccurrence(Recurrence $recurrence, CarbonImmutable $date): void

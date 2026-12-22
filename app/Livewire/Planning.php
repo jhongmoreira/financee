@@ -4,7 +4,6 @@ namespace App\Livewire;
 
 use App\Models\Category;
 use App\Services\BudgetService;
-use App\Services\ForecastService;
 use App\Support\Month;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
@@ -17,9 +16,6 @@ use Livewire\Component;
 #[Title('Planejamento')]
 class Planning extends Component
 {
-    #[Url(as: 'aba', except: 'orcamentos')]
-    public string $tab = 'orcamentos'; // orcamentos | previsao
-
     #[Url(as: 'mes', except: '')]
     public string $month = '';
 
@@ -33,9 +29,6 @@ class Planning extends Component
     public function mount(): void
     {
         $this->month = Month::key(Month::parse($this->month));
-        if (! in_array($this->tab, ['orcamentos', 'previsao'], true)) {
-            $this->tab = 'orcamentos';
-        }
     }
 
     #[On('entry-saved')]
@@ -105,40 +98,17 @@ class Planning extends Component
         $this->dispatch('toast', message: $count ? "{$count} orçamento(s) copiados do mês anterior." : 'O mês anterior não tem orçamentos.', type: $count ? 'success' : 'info');
     }
 
-    public function render(BudgetService $budgets, ForecastService $forecast): View
+    public function render(BudgetService $budgets): View
     {
         $month = Month::parse($this->month);
-        $data = ['monthLabel' => Month::label($month)];
+        $rows = $budgets->forMonth($month);
 
-        if ($this->tab === 'orcamentos') {
-            $rows = $budgets->forMonth($month);
-            $data += [
-                'rows' => $rows,
-                'totals' => $budgets->totals($rows, $month),
-                'categoryOptions' => Category::query()->ofType('expense')->roots()->orderBy('sort_order')->orderBy('name')->pluck('name', 'id')->all(),
-                'budgetedIds' => $rows->pluck('category.id')->all(),
-            ];
-        } else {
-            $months = $forecast->months(12);
-            $data += [
-                'months' => $months,
-                'chart' => [
-                    'type' => 'bar',
-                    'legend' => false,
-                    'data' => [
-                        'labels' => array_map(fn ($m) => ucfirst($m['month']->locale('pt_BR')->translatedFormat('M')), $months),
-                        'datasets' => [[
-                            'label' => 'Saldo no fim do mês',
-                            'data' => array_column($months, 'end'),
-                            'backgroundColor' => array_map(fn ($m) => $m['end'] < 0 ? 'var(--expense)' : 'var(--brand)', $months),
-                            'borderRadius' => 6,
-                        ]],
-                    ],
-                ],
-                'firstNegative' => collect($months)->first(fn (array $m) => $m['end'] < 0),
-            ];
-        }
-
-        return view('livewire.planning', $data);
+        return view('livewire.planning', [
+            'monthLabel' => Month::label($month),
+            'rows' => $rows,
+            'totals' => $budgets->totals($rows, $month),
+            'categoryOptions' => Category::query()->ofType('expense')->roots()->orderBy('sort_order')->orderBy('name')->pluck('name', 'id')->all(),
+            'budgetedIds' => $rows->pluck('category.id')->all(),
+        ]);
     }
 }

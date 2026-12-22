@@ -1,80 +1,142 @@
-<div x-data="{ startX: null }"
+<div x-data="{
+        startX: null,
+        summaryExpanded: false,
+        searchOpen: {{ $search !== '' ? 'true' : 'false' }},
+     }"
      x-on:touchstart.passive="startX = $event.touches[0].clientX"
      x-on:touchend="if (startX !== null) { const dx = $event.changedTouches[0].clientX - startX; if (Math.abs(dx) > 80 && !document.body.style.overflow) { dx > 0 ? $wire.previousMonth() : $wire.nextMonth() } startX = null }">
+
     <x-ui.app-bar title="Lançamentos" large>
         <x-slot:actions>
-            <x-ui.privacy-toggle />
-            @if ($selectedAccount)
-                <button type="button" wire:click="openAdjustBalance" class="tap rounded-full p-2 text-muted hover:bg-card"
-                        aria-label="Ajustar saldo" title="Ajustar saldo">
-                    @svg('heroicon-o-arrow-path', 'size-6')
-                </button>
-            @endif
-            <button type="button" wire:click="toggleOrder" class="tap rounded-full p-2 text-muted hover:bg-card"
-                    aria-label="{{ $order === 'asc' ? 'Mostrar mais recentes primeiro' : 'Mostrar em ordem do início do mês' }}"
-                    title="{{ $order === 'asc' ? 'Ordem: do início do mês' : 'Ordem: mais recentes primeiro' }}">
-                @svg($order === 'asc' ? 'heroicon-o-bars-arrow-down' : 'heroicon-o-bars-arrow-up', 'size-6')
+            <button type="button" @click="searchOpen = ! searchOpen; if (searchOpen) $nextTick(() => $refs.quickSearch?.focus())"
+                    @class(['tap rounded-full p-2 hover:bg-card', 'text-brand' => $search !== '', 'text-muted' => $search === ''])
+                    aria-label="Buscar lançamentos">
+                @svg('heroicon-o-magnifying-glass', 'size-6')
             </button>
-            <button type="button" x-on:click="$dispatch('open-sheet', 'filters')" class="tap relative rounded-full p-2 text-muted hover:bg-card" aria-label="Filtros">
+            <button type="button" x-on:click="$dispatch('open-sheet', 'filters')"
+                    class="tap relative rounded-full p-2 text-muted hover:bg-card" aria-label="Filtros">
                 @svg('heroicon-o-funnel', 'size-6')
                 @if ($activeFilters)
                     <span class="absolute right-1 top-1 grid size-4 place-items-center rounded-full bg-brand text-[10px] font-bold text-white">{{ $activeFilters }}</span>
                 @endif
             </button>
+            <button type="button" x-on:click="$dispatch('open-sheet', 'statement-menu')"
+                    class="tap rounded-full p-2 text-muted hover:bg-card" aria-label="Mais opções">
+                @svg('heroicon-o-ellipsis-vertical', 'size-6')
+            </button>
         </x-slot:actions>
         <x-slot:below>
-            <x-ui.month-switcher :label="$monthLabel" />
+            <div x-show="searchOpen" x-cloak x-transition.opacity.duration.120ms class="px-4 pb-2">
+                <x-ui.input x-ref="quickSearch" name="quick_search" wire:model.live.debounce.400ms="search"
+                            placeholder="Buscar pela descrição" type="search" aria-label="Buscar" />
+            </div>
+            <x-ui.month-switcher :prev="$prevMonthLabel" :label="$currentMonthLabel" :next="$nextMonthLabel" />
         </x-slot:below>
     </x-ui.app-bar>
 
-    <div class="space-y-4 pt-1">
-        {{-- Resumo do mês --}}
-        <div class="px-4">
-            <x-ui.card class="p-4">
-                <div class="grid grid-cols-2 gap-4">
-                    <div>
-                        <p class="flex items-center gap-1 text-xs text-muted">@svg('heroicon-m-arrow-trending-up', 'size-4 text-income') Receitas</p>
-                        <x-ui.money :value="$totals['income']" class="block text-lg font-semibold text-income" />
-                    </div>
-                    <div>
-                        <p class="flex items-center gap-1 text-xs text-muted">@svg('heroicon-m-arrow-trending-down', 'size-4 text-expense') Despesas</p>
-                        <x-ui.money :value="$totals['expense']" class="block text-lg font-semibold text-expense" />
-                    </div>
-                </div>
-                <div class="mt-3 flex items-center justify-between border-t border-line pt-3 text-sm">
-                    <span class="text-muted">Balanço do mês</span>
-                    <x-ui.money :value="$totals['balance']" :signed="true" @class(['font-semibold', 'text-income' => $totals['balance'] > 0, 'text-expense' => $totals['balance'] < 0]) />
-                </div>
-            </x-ui.card>
-        </div>
-
+    <div class="space-y-2 pb-28 pt-2 lg:pb-8">
         @if ($activeFilters)
-            <div class="flex items-center justify-between px-5 text-sm">
+            <div class="flex items-center justify-between px-4 pb-1 text-xs">
                 <span class="text-muted">{{ $activeFilters }} {{ $activeFilters === 1 ? 'filtro ativo' : 'filtros ativos' }}</span>
-                <button type="button" wire:click="clearFilters" class="font-medium text-brand">Limpar</button>
+                <button type="button" wire:click="clearFilters" class="font-semibold text-brand">Limpar filtros</button>
             </div>
         @endif
 
-        <div class="space-y-4 px-4" wire:loading.class="opacity-60" wire:target="previousMonth,nextMonth,type,account,category,status,search">
+        <div class="space-y-4" wire:loading.class="opacity-60" wire:target="previousMonth,nextMonth,type,account,category,status,search">
             @forelse ($groups as $day => $rows)
                 <section wire:key="day-{{ $day }}">
-                    <h2 class="mb-1.5 px-1 text-xs font-semibold uppercase tracking-wider text-muted">{{ \App\Support\Month::dayLabel(\Carbon\CarbonImmutable::parse($day)) }}</h2>
-                    <x-ui.card class="divide-y divide-line overflow-hidden">
+                    <h2 class="px-4 pb-1 text-xs font-semibold text-muted">
+                        {{ \Carbon\CarbonImmutable::parse($day)->locale('pt_BR')->translatedFormat('d \d\e F') }}
+                    </h2>
+                    <div class="divide-y divide-line/60">
                         @foreach ($rows as $row)
                             <div wire:key="{{ $row['kind'] }}-{{ $row['id'] }}">
-                                <x-ui.entry-row :row="$row" />
+                                <x-ui.entry-row :row="$row" variant="minimal" />
                             </div>
                         @endforeach
-                    </x-ui.card>
+                    </div>
                 </section>
             @empty
-                <x-ui.card>
-                    <x-ui.empty-state icon="arrows-right-left" :title="$activeFilters ? 'Nada encontrado' : 'Nenhum lançamento em '.$monthLabel"
-                        :description="$activeFilters ? 'Tente ajustar os filtros.' : 'Toque no + para registrar uma despesa, receita ou transferência.'" />
-                </x-ui.card>
+                <div class="px-4 pt-4">
+                    <x-ui.card>
+                        <x-ui.empty-state icon="arrows-right-left" :title="$activeFilters ? 'Nada encontrado' : 'Nenhum lançamento em '.$monthLabel"
+                            :description="$activeFilters ? 'Tente ajustar os filtros.' : 'Toque no + para registrar uma despesa, receita ou transferência.'" />
+                    </x-ui.card>
+                </div>
             @endforelse
         </div>
     </div>
+
+    {{-- Faixa inferior fixa e expansível (estilo Organizze) --}}
+    <div class="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-card/95 backdrop-blur lg:sticky lg:bottom-0 lg:mx-0 lg:mt-4 lg:rounded-2xl lg:border lg:shadow-sm">
+        <button type="button" @click="summaryExpanded = ! summaryExpanded"
+                class="tap block w-full px-4 pb-3 pt-1 text-left"
+                :aria-expanded="summaryExpanded"
+                aria-label="Expandir ou recolher previsão do mês">
+            <span class="mb-1 flex justify-center text-muted">
+                @svg('heroicon-m-chevron-up', 'size-4 transition-transform duration-200', ['x-bind:class' => "summaryExpanded && 'rotate-180'"])
+            </span>
+
+            <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="min-w-0">
+                    <x-ui.money :value="$summaryBar['income_paid']" class="block truncate text-sm font-semibold text-income" />
+                    <span class="block text-[11px] text-muted">entradas</span>
+                </div>
+                <div class="min-w-0">
+                    <x-ui.money :value="$summaryBar['expense_paid'] > 0 ? -$summaryBar['expense_paid'] : 0" class="block truncate text-sm font-semibold text-expense" />
+                    <span class="block text-[11px] text-muted">saídas</span>
+                </div>
+                <div class="min-w-0">
+                    <x-ui.money :value="$summaryBar['real_balance']" @class(['block truncate text-sm font-semibold', 'text-expense' => $summaryBar['real_balance'] < 0, 'text-sky-600 dark:text-sky-400' => $summaryBar['real_balance'] >= 0]) />
+                    <span class="block text-[11px] text-muted">saldo</span>
+                </div>
+            </div>
+
+            <div x-show="summaryExpanded" x-cloak x-transition.opacity.duration.150ms
+                 class="mt-3 grid grid-cols-3 gap-2 border-t border-line/70 pt-3 text-center">
+                <div class="min-w-0">
+                    <x-ui.money :value="$summaryBar['income_expected']" class="block truncate text-sm font-semibold text-income opacity-90" />
+                    <span class="block text-[11px] text-muted">previsto</span>
+                </div>
+                <div class="min-w-0">
+                    <x-ui.money :value="$summaryBar['expense_expected'] > 0 ? -$summaryBar['expense_expected'] : 0" class="block truncate text-sm font-semibold text-expense opacity-90" />
+                    <span class="block text-[11px] text-muted">previsto</span>
+                </div>
+                <div class="min-w-0">
+                    <x-ui.money :value="$summaryBar['projected_balance']" @class(['block truncate text-sm font-semibold opacity-90', 'text-expense' => $summaryBar['projected_balance'] < 0, 'text-sky-600 dark:text-sky-400' => $summaryBar['projected_balance'] >= 0]) />
+                    <span class="block text-[11px] text-muted">previsto</span>
+                </div>
+            </div>
+        </button>
+    </div>
+
+    {{-- Menu de opções (⋮) --}}
+    <x-ui.bottom-sheet name="statement-menu" title="Opções">
+        <div class="divide-y divide-line">
+            <button type="button" wire:click="toggleOrder" @click="close()"
+                    class="tap flex w-full items-center gap-3 py-3 text-left hover:bg-card-hover">
+                @svg($order === 'asc' ? 'heroicon-o-bars-arrow-down' : 'heroicon-o-bars-arrow-up', 'size-5 text-muted')
+                <span class="flex-1 font-medium">
+                    {{ $order === 'asc' ? 'Mostrar mais recentes primeiro' : 'Mostrar do início do mês' }}
+                </span>
+            </button>
+
+            <button type="button" x-data @click="$store.privacy.toggle(); close()"
+                    class="tap flex w-full items-center gap-3 py-3 text-left hover:bg-card-hover">
+                <span x-show="! $store.privacy.hidden">@svg('heroicon-o-eye-slash', 'size-5 text-muted')</span>
+                <span x-show="$store.privacy.hidden" x-cloak>@svg('heroicon-o-eye', 'size-5 text-muted')</span>
+                <span class="flex-1 font-medium" x-text="$store.privacy.hidden ? 'Mostrar valores' : 'Ocultar valores'"></span>
+            </button>
+
+            @if ($selectedAccount)
+                <button type="button" wire:click="openAdjustBalance" @click="close()"
+                        class="tap flex w-full items-center gap-3 py-3 text-left hover:bg-card-hover">
+                    @svg('heroicon-o-arrow-path', 'size-5 text-muted')
+                    <span class="flex-1 font-medium">Ajustar saldo ({{ $selectedAccount->name }})</span>
+                </button>
+            @endif
+        </div>
+    </x-ui.bottom-sheet>
 
     {{-- Filtros --}}
     <x-ui.bottom-sheet name="filters" title="Filtros">

@@ -80,7 +80,3 @@ it('não aceita subcategoria nem categoria de receita no orçamento', function (
         ->call('saveBudget')->assertHasErrors('budget_category_id')
         ->set('budget_category_id', (string) $income->id)->call('saveBudget')->assertHasErrors('budget_category_id');
 });
-
-it('aba de previsão mostra o gráfico', function () {
-    Livewire::test(Planning::class)->set('tab', 'previsao')->assertSee('Saldo geral ao fim de cada mês')->assertSee('x-data="chart(', false);
-});

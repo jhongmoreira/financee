@@ -1,7 +1,6 @@
 <?php
 
 use App\Livewire\EntryForm;
-use App\Livewire\Planning;
 use App\Livewire\Recurrences\Index as RecurrencesIndex;
 use App\Models\Account;
 use App\Models\Category;
@@ -184,8 +183,6 @@ it('prevê o saldo mês a mês com fixos e faturas', function () {
     expect($months[0])->toMatchArray(['start' => 100000, 'income' => 0, 'expense' => 30000, 'invoices' => 0, 'end' => 70000])
         ->and($months[1])->toMatchArray(['income' => 50000, 'expense' => 30000, 'invoices' => 10000, 'end' => 80000])
         ->and($months[2]['end'])->toBe(100000);
-
-    Livewire::test(Planning::class)->set('tab', 'previsao')->assertSee('Saldo geral ao fim de cada mês')->assertSee('R$ 700,00');
 });
 
 it('fixo quinzenal repete a cada 2 semanas, sempre no mesmo dia da semana', function () {
