@@ -191,7 +191,7 @@ class EntryForm extends Component
         $this->installments = 1;
     }
 
-    /** Ao escolher uma descrição já usada, sugere a mesma categoria e conta/cartão. */
+    /** Ao escolher uma descrição já usada, sugere a mesma categoria e troca automaticamente para a conta ou cartão. */
     public function updatedDescription(string $value): void
     {
         if ($this->editingId || $this->kind === 'transfer' || trim($value) === '') {
@@ -199,17 +199,24 @@ class EntryForm extends Component
         }
 
         $last = Transaction::query()->where('type', $this->transactionType())->where('description', trim($value))
-            ->when($this->kind === 'card', fn ($q) => $q->whereNotNull('credit_card_id'), fn ($q) => $q->whereNotNull('account_id'))
             ->latest('date')->latest('id')->first();
 
-        if ($last) {
-            $this->category_id = $last->category_id ? (string) $last->category_id : $this->category_id;
-            if ($this->kind === 'card') {
-                $this->credit_card_id = (string) $last->credit_card_id;
-                $this->invoice_ref = $this->defaultInvoiceRef();
-            } else {
-                $this->account_id = $last->account_id ? (string) $last->account_id : $this->account_id;
-            }
+        if (! $last) {
+            return;
+        }
+
+        $this->category_id = $last->category_id ? (string) $last->category_id : $this->category_id;
+
+        if ($last->credit_card_id) {
+            $this->kind = 'card';
+            $this->credit_card_id = (string) $last->credit_card_id;
+            $this->is_refund = $last->type === 'income';
+            $this->invoice_ref = $this->defaultInvoiceRef();
+        } elseif ($last->account_id) {
+            $this->kind = $last->type;
+            $this->account_id = (string) $last->account_id;
+            $this->is_refund = false;
+            $this->paid = $this->date <= today()->toDateString();
         }
     }
 
@@ -217,6 +224,120 @@ class EntryForm extends Component
     {
         $this->date = $which === 'yesterday' ? today()->subDay()->toDateString() : today()->toDateString();
         $this->updatedDate($this->date);
+    }
+
+    /** Alterna entre as 3 abas visuais: Despesa, Receita e Transferência. */
+    public function selectTab(string $tab): void
+    {
+        if (! in_array($tab, ['expense', 'income', 'transfer'], true) || $this->editingId) {
+            return;
+        }
+
+        if ($tab === 'transfer') {
+            $this->kind = 'transfer';
+            $this->category_id = null;
+            $this->is_refund = false;
+            $this->resetValidation();
+
+            return;
+        }
+
+        if ($this->kind === 'card') {
+            $this->is_refund = $tab === 'income';
+            if ($this->is_refund) {
+                $this->installments = 1;
+            }
+            $this->category_id = null;
+            $this->resetValidation();
+
+            return;
+        }
+
+        $this->kind = $tab;
+        $this->updatedKind();
+    }
+
+    /** Seleciona uma conta no seletor unificado (voltando de cartão se necessário). */
+    public function selectAccount(string $id): void
+    {
+        $tab = $this->currentTab();
+        $this->account_id = $id;
+        $this->kind = $tab === 'income' ? 'income' : 'expense';
+        $this->is_refund = false;
+        $this->paid = $this->date <= today()->toDateString();
+        $this->resetValidation(['account_id', 'credit_card_id']);
+    }
+
+    /** Seleciona um cartão no seletor unificado (em Receita vira estorno automaticamente). */
+    public function selectCard(string $id): void
+    {
+        $tab = $this->currentTab();
+        $this->credit_card_id = $id;
+        $this->kind = 'card';
+        $this->is_refund = $tab === 'income';
+        if ($this->is_refund) {
+            $this->installments = 1;
+            $this->repeat = 'none';
+        }
+        $this->invoice_ref = $this->defaultInvoiceRef();
+        $this->resetValidation(['account_id', 'credit_card_id']);
+    }
+
+    /** Seleciona conta de origem ou destino em uma transferência. */
+    public function selectTransferAccount(string $field, string $id): void
+    {
+        if ($field === 'to') {
+            $this->to_account_id = $id;
+            $this->resetValidation('to_account_id');
+        } else {
+            $this->account_id = $id;
+            $this->resetValidation('account_id');
+        }
+    }
+
+    public function selectCategory(?string $id): void
+    {
+        $this->category_id = $id ?: null;
+        $this->resetValidation('category_id');
+    }
+
+    public function selectInvoice(string $ref): void
+    {
+        if (preg_match('/^\d{4}-\d{2}$/', $ref)) {
+            $this->invoice_ref = $ref;
+            $this->resetValidation('invoice_ref');
+        }
+    }
+
+    public function togglePaid(): void
+    {
+        $this->paid = ! $this->paid;
+    }
+
+    public function setRepeat(string $repeat): void
+    {
+        $this->repeat = in_array($repeat, ['none', 'fixed', 'installments'], true) ? $repeat : 'none';
+        $this->updatedRepeat($this->repeat);
+    }
+
+    public function stepInstallments(int $delta): void
+    {
+        $max = $this->kind === 'card' ? 72 : 360;
+        $this->installments = max(2, min($max, $this->installments + $delta));
+        $this->repeat = 'installments';
+    }
+
+    private function currentTab(): string
+    {
+        if ($this->kind === 'transfer') {
+            return 'transfer';
+        }
+
+        if ($this->kind === 'income' || ($this->kind === 'card' && $this->is_refund)) {
+            return 'income';
+        }
+
+        return 'expense';
     }
 
     public function save(bool $another = false): void
@@ -282,27 +403,45 @@ class EntryForm extends Component
 
     public function render(InvoiceService $invoices): View
     {
-        $accounts = Account::query()->active()->ordered()
+        $accountModels = Account::query()->with('institution')->active()->ordered()
             ->when($this->account_id, fn ($q) => $q->orWhere('id', $this->account_id))
-            ->pluck('name', 'id')->all();
+            ->when($this->to_account_id, fn ($q) => $q->orWhere('id', $this->to_account_id))
+            ->get();
 
-        $cards = CreditCard::query()->active()->ordered()
+        $cardModels = CreditCard::query()->active()->ordered()
             ->when($this->credit_card_id, fn ($q) => $q->orWhere('id', $this->credit_card_id))
-            ->pluck('name', 'id')->all();
+            ->get();
 
         $hasCategories = $this->kind !== 'transfer';
+        $categoryRoots = $hasCategories
+            ? Category::query()->ofType($this->transactionType())->roots()->with('children')->orderBy('sort_order')->orderBy('name')->get()
+            : collect();
+        $selectedCategory = $hasCategories && $this->category_id ? Category::find($this->category_id) : null;
+        $invoiceChoices = $this->kind === 'card' ? $this->invoiceChoices($invoices) : [];
+        $currentInvoiceLabel = $invoiceChoices[$this->invoice_ref]['title'] ?? 'Fatura';
 
         return view('livewire.entry-form', [
-            'accounts' => $accounts,
-            'cards' => $cards,
+            'tab' => $this->currentTab(),
+            'accounts' => $accountModels->pluck('name', 'id')->all(),
+            'cards' => $cardModels->pluck('name', 'id')->all(),
+            'accountModels' => $accountModels,
+            'cardModels' => $cardModels,
+            'selectedAccount' => $this->account_id ? $accountModels->firstWhere('id', (int) $this->account_id) : null,
+            'selectedToAccount' => $this->to_account_id ? $accountModels->firstWhere('id', (int) $this->to_account_id) : null,
+            'selectedCard' => $this->credit_card_id ? $cardModels->firstWhere('id', (int) $this->credit_card_id) : null,
+            'categoryRoots' => $categoryRoots,
+            'selectedCategory' => $selectedCategory,
             'categoryOptions' => $hasCategories ? $this->categoryOptions() : [],
             'recentCategories' => $hasCategories ? $this->recentCategories() : collect(),
             'suggestions' => $hasCategories ? $this->recentDescriptions() : [],
             'invoiceOptions' => $this->kind === 'card' ? $this->invoiceOptions($invoices) : [],
+            'invoiceChoices' => $invoiceChoices,
+            'currentInvoiceLabel' => $currentInvoiceLabel,
             'plan' => $this->planId ? InstallmentPlan::find($this->planId) : null,
             'recurrence' => $this->recurrenceId ? Recurrence::find($this->recurrenceId) : null,
             'isToday' => $this->date === today()->toDateString(),
             'isYesterday' => $this->date === today()->subDay()->toDateString(),
+            'dateLabel' => $this->friendlyDateLabel(),
         ]);
     }
 
@@ -576,6 +715,50 @@ class EntryForm extends Component
         return $options;
     }
 
+    /** @return array<string, array{month: string, title: string, due: string}> opções curtas para o popover de fatura */
+    private function invoiceChoices(InvoiceService $invoices): array
+    {
+        $card = $this->credit_card_id ? CreditCard::find($this->credit_card_id) : null;
+        $base = $this->invoice_ref ?: $this->defaultInvoiceRef();
+
+        if (! $card || ! $base) {
+            return [];
+        }
+
+        $choices = [];
+        foreach (range(-2, 2) as $offset) {
+            $invoice = $invoices->byReference($card, Month::parse($base)->addMonthsNoOverflow($offset));
+            $monthName = mb_strtolower($invoice->due_date->locale('pt_BR')->translatedFormat('F'));
+            $choices[$invoice->reference_month] = [
+                'month' => $monthName,
+                'title' => 'Fatura de '.ucfirst($monthName),
+                'due' => $invoice->due_date->format('d/m'),
+            ];
+        }
+
+        return $choices;
+    }
+
+    private function friendlyDateLabel(): string
+    {
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $this->date)) {
+            return 'Selecionar data';
+        }
+
+        $today = today()->toDateString();
+        if ($this->date === $today) {
+            return 'Hoje';
+        }
+        if ($this->date === today()->subDay()->toDateString()) {
+            return 'Ontem';
+        }
+        if ($this->date === today()->addDay()->toDateString()) {
+            return 'Amanhã';
+        }
+
+        return CarbonImmutable::parse($this->date)->format('d/m/Y');
+    }
+
     /** @return array<string, array<int, string>> optgroup => [id => nome] */
     private function categoryOptions(): array
     {
@@ -592,7 +775,7 @@ class EntryForm extends Component
 
     /**
      * Descrições usadas recentemente (mais recentes primeiro, sem repetir), do mesmo tipo
-     * e do mesmo meio (conta ou cartão). A tela mostra até 5, filtrando pelo que é digitado.
+     * (entre contas e cartões). A tela mostra até 5, filtrando pelo que é digitado.
      *
      * @return list<string>
      */
@@ -600,7 +783,6 @@ class EntryForm extends Component
     {
         return Transaction::query()->where('type', $this->transactionType())
             ->where('is_adjustment', false)->whereNull('installment_number')
-            ->when($this->kind === 'card', fn ($q) => $q->whereNotNull('credit_card_id'), fn ($q) => $q->whereNull('credit_card_id'))
             ->where('date', '<=', today()->toDateString()) // fixos/parcelas futuros não são "recentes"
             ->latest('date')->latest('id')->limit(300)->pluck('description')
             ->unique(fn (string $d) => mb_strtolower(trim($d)))->take(50)->values()->all();
