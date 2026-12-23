@@ -14,6 +14,7 @@ use App\Models\McpToken;
 use App\Models\McpWriteLog;
 use App\Models\Recurrence;
 use App\Models\Transaction;
+use App\Models\Transfer;
 use App\Services\AccountBalanceService;
 use App\Services\BudgetService;
 use App\Services\ForecastService;
@@ -68,6 +69,7 @@ class McpTools
         'get_month_summary' => 'summary',
         'list_accounts' => 'accounts',
         'search_transactions' => 'transactions',
+        'list_transfers' => 'transactions',
         'list_categories' => 'transactions',
         'list_credit_cards' => 'cards',
         'list_card_invoices' => 'cards',
@@ -80,6 +82,7 @@ class McpTools
         'create_transaction' => 'transactions:write',
         'update_transaction' => 'transactions:write',
         'set_transaction_paid' => 'transactions:write',
+        'create_transfer' => 'transactions:write',
         'create_category' => 'categories:write',
         'set_budget' => 'budgets:write',
         'create_recurrence' => 'recurrences:write',
@@ -90,6 +93,7 @@ class McpTools
         'create_transaction',
         'update_transaction',
         'set_transaction_paid',
+        'create_transfer',
         'create_category',
         'set_budget',
         'create_recurrence',
@@ -147,6 +151,16 @@ class McpTools
                     'credit_card_id' => ['type' => 'integer', 'description' => 'Filtrar por ID do cartão de crédito.'],
                     'category_id' => ['type' => 'integer', 'description' => 'Filtrar por ID da categoria.'],
                     'search' => ['type' => 'string', 'description' => 'Texto para buscar na descrição.'],
+                    'limit' => ['type' => 'integer', 'description' => 'Quantidade máxima de itens (1 a 100, padrão: 50).'],
+                    'offset' => ['type' => 'integer', 'description' => 'Deslocamento para paginação (padrão: 0).'],
+                ],
+            ),
+            $this->def(
+                'list_transfers',
+                'Lista as transferências entre contas próprias (não contam como receita nem despesa).',
+                [
+                    'month' => ['type' => 'string', 'description' => 'Mês da transferência YYYY-MM.'],
+                    'account_id' => ['type' => 'integer', 'description' => 'Filtrar por ID da conta (origem ou destino).'],
                     'limit' => ['type' => 'integer', 'description' => 'Quantidade máxima de itens (1 a 100, padrão: 50).'],
                     'offset' => ['type' => 'integer', 'description' => 'Deslocamento para paginação (padrão: 0).'],
                 ],
@@ -259,6 +273,21 @@ class McpTools
                 self::IDEMPOTENT_WRITE_ANNOTATIONS,
             ),
             $this->def(
+                'create_transfer',
+                'Registra uma transferência entre duas contas do próprio usuário no Financee (não movimenta dinheiro no banco e não conta como receita nem despesa).',
+                [
+                    'from_account_id' => ['type' => 'integer', 'description' => 'ID da conta de origem (ativa).'],
+                    'to_account_id' => ['type' => 'integer', 'description' => 'ID da conta de destino (ativa, diferente da origem).'],
+                    'amount_brl' => ['type' => 'number', 'description' => 'Valor em reais (ex.: 150.00). Informe amount_brl OU amount_cents.'],
+                    'amount_cents' => ['type' => 'integer', 'description' => 'Valor em centavos (ex.: 15000). Informe amount_brl OU amount_cents.'],
+                    'date' => ['type' => 'string', 'description' => 'Data da transferência YYYY-MM-DD (padrão: hoje).'],
+                    'description' => ['type' => 'string', 'description' => 'Descrição opcional (máx. 120 caracteres).'],
+                    'is_paid' => ['type' => 'boolean', 'description' => 'Efetivada (padrão: true se data <= hoje).'],
+                ],
+                ['from_account_id', 'to_account_id'],
+                self::WRITE_ANNOTATIONS,
+            ),
+            $this->def(
                 'create_category',
                 'Cria uma categoria ou subcategoria (máx. 2 níveis) de receita ou despesa.',
                 [
@@ -319,6 +348,7 @@ class McpTools
             'get_month_summary' => $this->getMonthSummary($args, $token),
             'list_accounts' => $this->listAccounts($args),
             'search_transactions' => $this->searchTransactions($args, $token),
+            'list_transfers' => $this->listTransfers($args, $token),
             'list_categories' => $this->listCategories($args),
             'list_credit_cards' => $this->listCreditCards($args),
             'list_card_invoices' => $this->listCardInvoices($args, $token),
@@ -328,6 +358,7 @@ class McpTools
             'get_spending_report' => $this->getSpendingReport($args, $token),
             'list_recurrences' => $this->listRecurrences($args),
             'create_transaction' => $this->createTransaction($args, $token),
+            'create_transfer' => $this->createTransfer($args, $token),
             'update_transaction' => $this->updateTransaction($args, $token),
             'set_transaction_paid' => $this->setTransactionPaid($args, $token),
             'create_category' => $this->createCategory($args, $token),
@@ -1400,6 +1431,117 @@ class McpTools
         }
 
         return $item;
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function listTransfers(array $args, McpToken $token): array
+    {
+        $limit = max(1, min(100, (int) ($args['limit'] ?? 50)));
+        $offset = max(0, (int) ($args['offset'] ?? 0));
+        $accountId = $this->optionalInt($args['account_id'] ?? null, 'account_id');
+
+        $query = Transfer::query()->with(['fromAccount', 'toAccount']);
+
+        if (is_string($args['month'] ?? null) && $args['month'] !== '') {
+            $month = $this->parseMonth($args['month']);
+            $this->enforceMinMonth($month, $token);
+            $query->whereBetween('date', [$month->startOfMonth()->toDateString(), $month->endOfMonth()->toDateString()]);
+        } elseif ($token->minDate() !== null) {
+            $query->where('date', '>=', $token->minDate()->toDateString());
+        }
+
+        if ($accountId !== null) {
+            $query->where(fn ($q) => $q->where('from_account_id', $accountId)->orWhere('to_account_id', $accountId));
+        }
+
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc('date')->orderByDesc('id')->offset($offset)->limit($limit)->get();
+
+        return [
+            'total' => $total,
+            'limit' => $limit,
+            'offset' => $offset,
+            'has_more' => $offset + $rows->count() < $total,
+            'transfers' => $rows->map(fn (Transfer $t): array => $this->formatTransfer($t))->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function createTransfer(array $args, McpToken $token): array
+    {
+        $fromId = $this->optionalInt($args['from_account_id'] ?? null, 'from_account_id');
+        $toId = $this->optionalInt($args['to_account_id'] ?? null, 'to_account_id');
+
+        if ($fromId === null || $toId === null) {
+            throw new InvalidArgumentException('Informe "from_account_id" (origem) e "to_account_id" (destino).');
+        }
+
+        if ($fromId === $toId) {
+            throw new InvalidArgumentException('A conta de destino deve ser diferente da conta de origem.');
+        }
+
+        $amount = $this->parseWriteAmount($args, $token);
+        $date = $this->parseDate($args['date'] ?? null) ?? CarbonImmutable::today();
+        $this->enforceWriteDateBounds($date, $token);
+        $description = $this->cleanOptionalString($args['description'] ?? null, 'description', self::MAX_DESCRIPTION_LENGTH);
+
+        if (array_key_exists('is_paid', $args) && ! is_bool($args['is_paid'])) {
+            throw new InvalidArgumentException('Parâmetro "is_paid" deve ser booleano.');
+        }
+        $isPaid = $args['is_paid'] ?? $date->lessThanOrEqualTo(CarbonImmutable::today());
+
+        /** @var Account|null $from */
+        $from = Account::query()->active()->find($fromId);
+        /** @var Account|null $to */
+        $to = Account::query()->active()->find($toId);
+        if (! $from || ! $to) {
+            throw new InvalidArgumentException(($from ? 'Conta de destino' : 'Conta de origem').' não encontrada ou arquivada.');
+        }
+
+        $transfer = DB::transaction(function () use ($from, $to, $amount, $date, $isPaid, $description, $token): Transfer {
+            /** @var Transfer $transfer */
+            $transfer = Transfer::query()->create([
+                'from_account_id' => $from->id,
+                'to_account_id' => $to->id,
+                'amount' => $amount,
+                'date' => $date,
+                'paid_at' => $isPaid ? $date : null,
+                'description' => $description,
+            ]);
+
+            $this->logWrite($token, 'create_transfer', 'Transfer', $transfer->id, $amount, 'Transferiu '.Money::format($amount)." de {$from->name} para {$to->name}");
+
+            return $transfer;
+        });
+
+        return [
+            'status' => 'created',
+            'transfer' => $this->formatTransfer($transfer),
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function formatTransfer(Transfer $t): array
+    {
+        return [
+            'id' => $t->id,
+            'description' => $t->description,
+            'amount' => $this->money($t->amount),
+            'date' => $t->date->toDateString(),
+            'paid_at' => $t->paid_at?->toDateString(),
+            'is_paid' => $t->isPaid(),
+            'from_account_id' => $t->from_account_id,
+            'from_account' => $t->fromAccount?->name,
+            'to_account_id' => $t->to_account_id,
+            'to_account' => $t->toAccount?->name,
+        ];
     }
 
     /** @return array{used_today: int, daily_limit: int, remaining_today: int, max_amount: array{brl: float, formatted: string, cents: int}} */

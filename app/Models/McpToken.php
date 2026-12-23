@@ -93,7 +93,7 @@ class McpToken extends Model
     public const WRITE_SCOPES = [
         'transactions:write' => [
             'label' => 'Criar e editar lançamentos',
-            'description' => 'Adiciona despesas/receitas em conta ou cartão e marca como pago/pendente (sem excluir).',
+            'description' => 'Adiciona despesas/receitas em conta ou cartão, transfere entre contas e marca como pago/pendente (sem excluir).',
         ],
         'categories:write' => [
             'label' => 'Criar categorias',

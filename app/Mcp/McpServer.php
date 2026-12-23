@@ -145,7 +145,9 @@ class McpServer
                 'content' => [['type' => 'text', 'text' => $e->getMessage()]],
                 'isError' => true,
             ]);
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            report($e);
+
             $msg = $this->tools->isWriteTool($name)
                 ? 'Erro interno ao gravar os dados no Financee.'
                 : 'Erro interno ao consultar os dados no Financee.';

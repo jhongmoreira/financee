@@ -41,7 +41,10 @@ return [
             'busy_timeout' => 5000,
             'journal_mode' => 'wal',
             'synchronous' => 'normal',
-            'transaction_mode' => 'DEFERRED',
+            // IMMEDIATE pega o lock de escrita já no BEGIN, então requisições simultâneas
+            // esperam o busy_timeout. Em DEFERRED, ler e depois gravar na mesma transação
+            // falha na hora com "database is locked" (ex.: limitador de requisições do /mcp).
+            'transaction_mode' => 'IMMEDIATE',
         ],
 
         'mysql' => [
