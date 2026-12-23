@@ -83,6 +83,7 @@ class McpTools
         'update_transaction' => 'transactions:write',
         'set_transaction_paid' => 'transactions:write',
         'create_transfer' => 'transactions:write',
+        'adjust_account_balance' => 'transactions:write',
         'create_category' => 'categories:write',
         'set_budget' => 'budgets:write',
         'create_recurrence' => 'recurrences:write',
@@ -94,6 +95,7 @@ class McpTools
         'update_transaction',
         'set_transaction_paid',
         'create_transfer',
+        'adjust_account_balance',
         'create_category',
         'set_budget',
         'create_recurrence',
@@ -288,6 +290,17 @@ class McpTools
                 self::WRITE_ANNOTATIONS,
             ),
             $this->def(
+                'adjust_account_balance',
+                'Ajusta o saldo atual de uma conta para bater com o saldo real do banco. Informe o SALDO FINAL desejado, não a diferença: o Financee cria hoje um lançamento de ajuste com a diferença (não conta como receita nem despesa). O limite de valor do token vale para a diferença.',
+                [
+                    'account_id' => ['type' => 'integer', 'description' => 'ID da conta ativa.'],
+                    'balance_brl' => ['type' => 'number', 'description' => 'Saldo real em reais, pode ser zero ou negativo (ex.: 1234.56). Informe balance_brl OU balance_cents.'],
+                    'balance_cents' => ['type' => 'integer', 'description' => 'Saldo real em centavos, pode ser zero ou negativo (ex.: 123456). Informe balance_brl OU balance_cents.'],
+                ],
+                ['account_id'],
+                self::IDEMPOTENT_WRITE_ANNOTATIONS,
+            ),
+            $this->def(
                 'create_category',
                 'Cria uma categoria ou subcategoria (máx. 2 níveis) de receita ou despesa.',
                 [
@@ -359,6 +372,7 @@ class McpTools
             'list_recurrences' => $this->listRecurrences($args),
             'create_transaction' => $this->createTransaction($args, $token),
             'create_transfer' => $this->createTransfer($args, $token),
+            'adjust_account_balance' => $this->adjustAccountBalance($args, $token),
             'update_transaction' => $this->updateTransaction($args, $token),
             'set_transaction_paid' => $this->setTransactionPaid($args, $token),
             'create_category' => $this->createCategory($args, $token),
@@ -1527,6 +1541,77 @@ class McpTools
         ];
     }
 
+    /**
+     * Mesma regra do "Ajustar saldo" do app: lançamento de ajuste efetivado hoje com a diferença.
+     *
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function adjustAccountBalance(array $args, McpToken $token): array
+    {
+        $accountId = $this->optionalInt($args['account_id'] ?? null, 'account_id');
+        if ($accountId === null) {
+            throw new InvalidArgumentException('Informe "account_id".');
+        }
+
+        $target = $this->parseCents($args, 'balance');
+
+        /** @var Account|null $account */
+        $account = Account::query()->active()->find($accountId);
+        if (! $account) {
+            throw new InvalidArgumentException('Conta não encontrada ou arquivada.');
+        }
+
+        // Saldo lido e ajuste gravado na mesma transação, para não ajustar sobre um saldo defasado.
+        [$previous, $adjustment] = DB::transaction(function () use ($account, $target, $token): array {
+            $this->balances->flush();
+            $previous = $account->balance();
+            $difference = $target - $previous;
+
+            if ($difference === 0) {
+                return [$previous, null];
+            }
+
+            $maxAllowed = $token->effectiveMaxWriteAmountCents();
+            if (abs($difference) > $maxAllowed) {
+                throw new InvalidArgumentException(
+                    'A diferença do ajuste está acima do limite permitido por este token (máx. '.Money::format($maxAllowed).' por operação).'
+                );
+            }
+
+            /** @var Transaction $adjustment */
+            $adjustment = Transaction::query()->create([
+                'type' => $difference > 0 ? 'income' : 'expense',
+                'description' => 'Ajuste de saldo',
+                'amount' => abs($difference),
+                'date' => CarbonImmutable::today(),
+                'paid_at' => CarbonImmutable::today(),
+                'account_id' => $account->id,
+                'is_adjustment' => true,
+            ]);
+
+            $this->logWrite($token, 'adjust_account_balance', 'Transaction', $adjustment->id, abs($difference), "Ajustou o saldo de {$account->name} de ".Money::format($previous).' para '.Money::format($target));
+
+            return [$previous, $adjustment];
+        });
+
+        $result = [
+            'status' => $adjustment ? 'adjusted' : 'unchanged',
+            'account_id' => $account->id,
+            'account' => $account->name,
+            'balance' => $this->money($target),
+            'adjustment_id' => $adjustment?->id,
+        ];
+
+        // O saldo anterior só aparece para tokens que podem consultar contas.
+        if ($token->hasScope('accounts')) {
+            $result['previous_balance'] = $this->money($previous);
+            $result['difference'] = $this->money($target - $previous);
+        }
+
+        return $result + ['quota' => $this->quotaPayload($token)];
+    }
+
     /** @return array<string, mixed> */
     private function formatTransfer(Transfer $t): array
     {
@@ -1572,31 +1657,48 @@ class McpTools
         ]);
     }
 
+    /**
+     * Lê "{campo}_brl" (reais) ou "{campo}_cents" (centavos) e devolve centavos.
+     *
+     * @param  array<string, mixed>  $args
+     */
+    private function parseCents(array $args, string $field): int
+    {
+        $brl = $args["{$field}_brl"] ?? null;
+        $cents = $args["{$field}_cents"] ?? null;
+
+        if ($brl === null && $cents === null) {
+            throw new InvalidArgumentException("Informe o valor usando \"{$field}_brl\" (em reais) ou \"{$field}_cents\" (em centavos).");
+        }
+
+        if ($brl !== null && $cents !== null) {
+            throw new InvalidArgumentException("Informe apenas \"{$field}_brl\" OU \"{$field}_cents\", não ambos.");
+        }
+
+        if ($cents !== null) {
+            if (! is_numeric($cents) || floor((float) $cents) !== (float) $cents) {
+                throw new InvalidArgumentException("O parâmetro \"{$field}_cents\" deve ser um número inteiro.");
+            }
+            $value = (float) $cents;
+        } else {
+            if (! is_numeric($brl) || ! is_finite((float) $brl)) {
+                throw new InvalidArgumentException("O parâmetro \"{$field}_brl\" deve ser um número válido.");
+            }
+            $value = round((float) $brl * 100);
+        }
+
+        // Mesmo teto do app (R$ 1 bilhão); também evita estouro na conversão para int.
+        if (abs($value) > 100_000_000_000) {
+            throw new InvalidArgumentException('Valor fora do intervalo permitido.');
+        }
+
+        return (int) $value;
+    }
+
     /** @param array<string, mixed> $args */
     private function parseWriteAmount(array $args, McpToken $token): int
     {
-        $hasBrl = array_key_exists('amount_brl', $args) && $args['amount_brl'] !== null;
-        $hasCents = array_key_exists('amount_cents', $args) && $args['amount_cents'] !== null;
-
-        if (! $hasBrl && ! $hasCents) {
-            throw new InvalidArgumentException('Informe o valor usando "amount_brl" (em reais) ou "amount_cents" (em centavos).');
-        }
-
-        if ($hasBrl && $hasCents) {
-            throw new InvalidArgumentException('Informe apenas "amount_brl" OU "amount_cents", não ambos.');
-        }
-
-        if ($hasCents) {
-            if (! is_int($args['amount_cents']) && ! (is_numeric($args['amount_cents']) && floor((float) $args['amount_cents']) == (float) $args['amount_cents'])) {
-                throw new InvalidArgumentException('O parâmetro "amount_cents" deve ser um número inteiro.');
-            }
-            $cents = (int) $args['amount_cents'];
-        } else {
-            if (! is_numeric($args['amount_brl']) || ! is_finite((float) $args['amount_brl'])) {
-                throw new InvalidArgumentException('O parâmetro "amount_brl" deve ser um número válido.');
-            }
-            $cents = (int) round((float) $args['amount_brl'] * 100);
-        }
+        $cents = $this->parseCents($args, 'amount');
 
         if ($cents <= 0) {
             throw new InvalidArgumentException('O valor deve ser maior que zero.');
