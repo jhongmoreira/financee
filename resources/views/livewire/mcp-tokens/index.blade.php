@@ -16,7 +16,7 @@
                     </span>
                     <div class="min-w-0 flex-1 text-sm">
                         <p class="font-semibold">Conecte Muse, Gemini, Claude ou outros clientes MCP</p>
-                        <p class="mt-0.5 text-muted">Acesso <strong>somente leitura</strong> via <strong>OAuth 2.1</strong> (cole apenas a URL nos apps web/celular) ou <strong>Bearer Token</strong> manual.</p>
+                        <p class="mt-0.5 text-muted">Por padrão o acesso é <strong>somente leitura</strong>. Você pode liberar <strong>escrita limitada</strong> (sem exclusões) por token via <strong>OAuth 2.1</strong> ou <strong>Bearer Token</strong>.</p>
                     </div>
                 </div>
                 <div class="rounded-xl bg-surface px-3 py-2 text-xs">
@@ -103,9 +103,15 @@
 
                             <div class="flex flex-wrap gap-1.5">
                                 @foreach ($tokenItem->scopes ?? [] as $scopeKey)
-                                    <span class="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted">
-                                        {{ $scopeOptions[$scopeKey]['label'] ?? $scopeKey }}
-                                    </span>
+                                    @if (isset($writeScopeOptions[$scopeKey]))
+                                        <span class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                            {{ $writeScopeOptions[$scopeKey]['label'] }}
+                                        </span>
+                                    @else
+                                        <span class="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted">
+                                            {{ $scopeOptions[$scopeKey]['label'] ?? $scopeKey }}
+                                        </span>
+                                    @endif
                                 @endforeach
                             </div>
 
@@ -113,6 +119,13 @@
                                 <span>
                                     Período: {{ $tokenItem->max_history_months ? 'últimos '.$tokenItem->max_history_months.' meses' : 'todo o histórico' }}
                                 </span>
+                                @if ($tokenItem->hasAnyWriteScope())
+                                    <span class="text-amber-700 dark:text-amber-300">
+                                        Escrita: {{ $tokenItem->writes_today_count }}/{{ $tokenItem->effectiveMaxWritesPerDay() }} hoje · máx. {{ \App\Support\Money::format($tokenItem->effectiveMaxWriteAmountCents()) }}
+                                    </span>
+                                @else
+                                    <span>Somente leitura</span>
+                                @endif
                                 @if ($tokenItem->hide_notes)
                                     <span>Notas ocultas</span>
                                 @endif
@@ -135,7 +148,7 @@
             <x-ui.input label="Nome do token" name="name" wire:model="name" placeholder="Ex.: Claude Code, Gemini, Muse" />
 
             <div class="space-y-2">
-                <p class="text-sm font-medium">Módulos permitidos (somente leitura)</p>
+                <p class="text-sm font-medium">Módulos de leitura</p>
                 <div class="space-y-2">
                     @foreach ($scopeOptions as $scopeKey => $scopeMeta)
                         <label wire:key="scope-{{ $scopeKey }}" class="flex cursor-pointer items-start gap-3 rounded-xl border border-line px-3 py-2.5 hover:bg-card-hover">
@@ -150,6 +163,28 @@
                 @error('selectedScopes')
                     <p class="text-sm text-rose-600 dark:text-rose-400">{{ $message }}</p>
                 @enderror
+            </div>
+
+            <div class="space-y-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 dark:border-amber-900/60 dark:bg-amber-950/20">
+                <div>
+                    <p class="text-sm font-medium text-amber-950 dark:text-amber-200">Permissões de escrita (opcional)</p>
+                    <p class="text-xs text-amber-900/80 dark:text-amber-300/80">Desmarcadas por padrão para manter o acesso somente leitura. Exclusões definitivas não são permitidas via MCP.</p>
+                </div>
+                <div class="space-y-2">
+                    @foreach ($writeScopeOptions as $writeKey => $writeMeta)
+                        <label wire:key="scope-{{ $writeKey }}" class="flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200/80 bg-card px-3 py-2.5 hover:bg-card-hover dark:border-amber-900/60">
+                            <input type="checkbox" wire:model="selectedScopes" value="{{ $writeKey }}" class="mt-0.5 size-4 rounded border-line text-amber-600 focus:ring-amber-500">
+                            <span class="min-w-0 flex-1">
+                                <span class="block text-sm font-medium">{{ $writeMeta['label'] }}</span>
+                                <span class="block text-xs text-muted">{{ $writeMeta['description'] }}</span>
+                            </span>
+                        </label>
+                    @endforeach
+                </div>
+                <div class="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                    <x-ui.select label="Limite por operação" name="maxWriteAmountCents" wire:model="maxWriteAmountCents" :options="$writeAmountOptions" />
+                    <x-ui.select label="Limite diário" name="maxWritesPerDay" wire:model="maxWritesPerDay" :options="$writeDailyOptions" />
+                </div>
             </div>
 
             <x-ui.select label="Limite de histórico" name="maxHistoryMonths" wire:model="maxHistoryMonths" :options="$historyOptions" />

@@ -64,6 +64,7 @@ return array(
     'App\\Models\\McpOAuthClient' => $baseDir . '/app/Models/McpOAuthClient.php',
     'App\\Models\\McpOAuthCode' => $baseDir . '/app/Models/McpOAuthCode.php',
     'App\\Models\\McpToken' => $baseDir . '/app/Models/McpToken.php',
+    'App\\Models\\McpWriteLog' => $baseDir . '/app/Models/McpWriteLog.php',
     'App\\Models\\Recurrence' => $baseDir . '/app/Models/Recurrence.php',
     'App\\Models\\Transaction' => $baseDir . '/app/Models/Transaction.php',
     'App\\Models\\Transfer' => $baseDir . '/app/Models/Transfer.php',

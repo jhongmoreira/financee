@@ -6,10 +6,12 @@ use App\Models\Concerns\BelongsToUser;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 
 /**
- * Token de acesso ao servidor MCP (somente leitura) configurável por usuário.
+ * Token de acesso ao servidor MCP configurável por usuário.
+ * Por padrão os tokens têm acesso apenas aos escopos de leitura; escrita exige opt-in explícito.
  * O token puro nunca é salvo no banco — apenas o hash SHA-256 e um prefixo.
  *
  * @property int $id
@@ -21,6 +23,8 @@ use Illuminate\Support\Str;
  * @property string|null $refresh_token_hash
  * @property list<string> $scopes
  * @property int|null $max_history_months
+ * @property int|null $max_write_amount_cents
+ * @property int|null $max_writes_per_day
  * @property bool $hide_notes
  * @property string|null $instructions
  * @property CarbonImmutable|null $last_used_at
@@ -31,6 +35,14 @@ use Illuminate\Support\Str;
 class McpToken extends Model
 {
     use BelongsToUser;
+
+    public const DEFAULT_MAX_WRITE_AMOUNT_CENTS = 500_000; // R$ 5.000,00
+
+    public const HARD_MAX_WRITE_AMOUNT_CENTS = 10_000_000; // R$ 100.000,00
+
+    public const DEFAULT_MAX_WRITES_PER_DAY = 20;
+
+    public const HARD_MAX_WRITES_PER_DAY = 100;
 
     /** @var array<string, array{label: string, description: string}> */
     public const SCOPES = [
@@ -72,6 +84,31 @@ class McpToken extends Model
         ],
     ];
 
+    /**
+     * Escopos de escrita (opt-in explícito; nunca concedidos a tokens antigos).
+     * Não inclui exclusão definitiva de registros, contas ou cartões.
+     *
+     * @var array<string, array{label: string, description: string}>
+     */
+    public const WRITE_SCOPES = [
+        'transactions:write' => [
+            'label' => 'Criar e editar lançamentos',
+            'description' => 'Adiciona despesas/receitas em conta ou cartão e marca como pago/pendente (sem excluir).',
+        ],
+        'categories:write' => [
+            'label' => 'Criar categorias',
+            'description' => 'Cria categorias e subcategorias de receitas ou despesas.',
+        ],
+        'budgets:write' => [
+            'label' => 'Definir orçamentos',
+            'description' => 'Cria ou ajusta limites mensais (ou padrão) por categoria de despesa.',
+        ],
+        'recurrences:write' => [
+            'label' => 'Criar lançamentos fixos',
+            'description' => 'Cadastra novas despesas ou receitas recorrentes.',
+        ],
+    ];
+
     /** @var array<int|string, string> */
     public const HISTORY_OPTIONS = [
         '' => 'Todo o histórico',
@@ -79,6 +116,25 @@ class McpToken extends Model
         '6' => 'Últimos 6 meses',
         '12' => 'Último ano',
         '24' => 'Últimos 2 anos',
+    ];
+
+    /** @var array<int|string, string> */
+    public const WRITE_AMOUNT_OPTIONS = [
+        '50000' => 'Até R$ 500,00 por operação',
+        '100000' => 'Até R$ 1.000,00 por operação',
+        '500000' => 'Até R$ 5.000,00 por operação (padrão)',
+        '1000000' => 'Até R$ 10.000,00 por operação',
+        '5000000' => 'Até R$ 50.000,00 por operação',
+        '10000000' => 'Até R$ 100.000,00 por operação (máximo)',
+    ];
+
+    /** @var array<int|string, string> */
+    public const WRITE_DAILY_OPTIONS = [
+        '5' => '5 operações por dia',
+        '10' => '10 operações por dia',
+        '20' => '20 operações por dia (padrão)',
+        '50' => '50 operações por dia',
+        '100' => '100 operações por dia (máximo)',
     ];
 
     protected $fillable = [
@@ -90,6 +146,8 @@ class McpToken extends Model
         'refresh_token_hash',
         'scopes',
         'max_history_months',
+        'max_write_amount_cents',
+        'max_writes_per_day',
         'hide_notes',
         'instructions',
         'last_used_at',
@@ -107,6 +165,8 @@ class McpToken extends Model
         return [
             'scopes' => 'array',
             'max_history_months' => 'integer',
+            'max_write_amount_cents' => 'integer',
+            'max_writes_per_day' => 'integer',
             'hide_notes' => 'boolean',
             'last_used_at' => 'datetime',
             'expires_at' => 'datetime',
@@ -114,15 +174,23 @@ class McpToken extends Model
         ];
     }
 
+    /** @return list<string> */
+    public static function allScopeKeys(): array
+    {
+        return array_merge(array_keys(self::SCOPES), array_keys(self::WRITE_SCOPES));
+    }
+
     /**
      * Gera um novo token puro (exibido apenas uma vez) e persiste apenas seu hash SHA-256.
      *
-     * @param  array{name: string, scopes: list<string>, max_history_months?: int|null, hide_notes?: bool, instructions?: string|null}  $attributes
+     * @param  array{name: string, scopes: list<string>, max_history_months?: int|null, max_write_amount_cents?: int|null, max_writes_per_day?: int|null, hide_notes?: bool, instructions?: string|null}  $attributes
      * @return array{token: self, plain: string}
      */
     public static function generate(User $user, array $attributes): array
     {
         $plain = 'fn_mcp_'.Str::random(40);
+        $scopes = array_values(array_intersect($attributes['scopes'], self::allScopeKeys()));
+        $hasWrite = array_intersect($scopes, array_keys(self::WRITE_SCOPES)) !== [];
 
         /** @var self $token */
         $token = self::query()->create([
@@ -130,8 +198,14 @@ class McpToken extends Model
             'name' => $attributes['name'],
             'token_hash' => hash('sha256', $plain),
             'token_prefix' => substr($plain, 0, 14),
-            'scopes' => array_values(array_intersect($attributes['scopes'], array_keys(self::SCOPES))),
+            'scopes' => $scopes,
             'max_history_months' => $attributes['max_history_months'] ?? null,
+            'max_write_amount_cents' => $hasWrite
+                ? self::clampWriteAmount($attributes['max_write_amount_cents'] ?? null)
+                : null,
+            'max_writes_per_day' => $hasWrite
+                ? self::clampWritesPerDay($attributes['max_writes_per_day'] ?? null)
+                : null,
             'hide_notes' => (bool) ($attributes['hide_notes'] ?? false),
             'instructions' => isset($attributes['instructions']) && trim($attributes['instructions']) !== ''
                 ? trim($attributes['instructions'])
@@ -144,13 +218,15 @@ class McpToken extends Model
     /**
      * Gera um par access_token + refresh_token vinculado a um cliente OAuth 2.1.
      *
-     * @param  array{name: string, scopes: list<string>, max_history_months?: int|null, hide_notes?: bool, instructions?: string|null}  $attributes
+     * @param  array{name: string, scopes: list<string>, max_history_months?: int|null, max_write_amount_cents?: int|null, max_writes_per_day?: int|null, hide_notes?: bool, instructions?: string|null}  $attributes
      * @return array{token: self, access_token: string, refresh_token: string, expires_in: int}
      */
     public static function generateOAuth(User $user, McpOAuthClient $client, array $attributes, int $ttlSeconds = 2592000): array
     {
         $accessToken = 'fn_mcp_'.Str::random(40);
         $refreshToken = 'fn_mcpr_'.Str::random(48);
+        $scopes = array_values(array_intersect($attributes['scopes'], self::allScopeKeys()));
+        $hasWrite = array_intersect($scopes, array_keys(self::WRITE_SCOPES)) !== [];
 
         /** @var self $token */
         $token = self::query()->create([
@@ -160,8 +236,14 @@ class McpToken extends Model
             'token_prefix' => substr($accessToken, 0, 14),
             'oauth_client_id' => $client->client_id,
             'refresh_token_hash' => hash('sha256', $refreshToken),
-            'scopes' => array_values(array_intersect($attributes['scopes'], array_keys(self::SCOPES))),
+            'scopes' => $scopes,
             'max_history_months' => $attributes['max_history_months'] ?? null,
+            'max_write_amount_cents' => $hasWrite
+                ? self::clampWriteAmount($attributes['max_write_amount_cents'] ?? null)
+                : null,
+            'max_writes_per_day' => $hasWrite
+                ? self::clampWritesPerDay($attributes['max_writes_per_day'] ?? null)
+                : null,
             'hide_notes' => (bool) ($attributes['hide_notes'] ?? false),
             'instructions' => isset($attributes['instructions']) && trim($attributes['instructions']) !== ''
                 ? trim($attributes['instructions'])
@@ -209,6 +291,58 @@ class McpToken extends Model
     public function hasScope(string $scope): bool
     {
         return in_array($scope, $this->scopes ?? [], true);
+    }
+
+    public function hasAnyWriteScope(): bool
+    {
+        return $this->writeScopes() !== [];
+    }
+
+    /** @return list<string> */
+    public function writeScopes(): array
+    {
+        return array_values(array_intersect($this->scopes ?? [], array_keys(self::WRITE_SCOPES)));
+    }
+
+    public function effectiveMaxWriteAmountCents(): int
+    {
+        return self::clampWriteAmount($this->max_write_amount_cents);
+    }
+
+    public function effectiveMaxWritesPerDay(): int
+    {
+        return self::clampWritesPerDay($this->max_writes_per_day);
+    }
+
+    public function writesToday(): int
+    {
+        return $this->writeLogs()
+            ->where('created_at', '>=', CarbonImmutable::today()->startOfDay())
+            ->count();
+    }
+
+    public static function clampWriteAmount(?int $cents): int
+    {
+        if ($cents === null || $cents <= 0) {
+            return self::DEFAULT_MAX_WRITE_AMOUNT_CENTS;
+        }
+
+        return min($cents, self::HARD_MAX_WRITE_AMOUNT_CENTS);
+    }
+
+    public static function clampWritesPerDay(?int $count): int
+    {
+        if ($count === null || $count <= 0) {
+            return self::DEFAULT_MAX_WRITES_PER_DAY;
+        }
+
+        return min($count, self::HARD_MAX_WRITES_PER_DAY);
+    }
+
+    /** @return HasMany<McpWriteLog, $this> */
+    public function writeLogs(): HasMany
+    {
+        return $this->hasMany(McpWriteLog::class, 'mcp_token_id');
     }
 
     public function minDate(): ?CarbonImmutable

@@ -3,12 +3,15 @@
 namespace App\Mcp;
 
 use App\Models\McpToken;
+use App\Support\Money;
+use Illuminate\Support\Facades\RateLimiter;
 use InvalidArgumentException;
 use stdClass;
 use Throwable;
 
 /**
- * Dispatcher JSON-RPC 2.0 do servidor MCP (somente leitura) do Financee.
+ * Dispatcher JSON-RPC 2.0 do servidor MCP do Financee.
+ * Suporta leitura e, quando o token possui escopos explícitos, escrita com limites e auditoria.
  */
 class McpServer
 {
@@ -20,6 +23,8 @@ class McpServer
     ];
 
     private const DEFAULT_VERSION = '2025-03-26';
+
+    private const MAX_WRITES_PER_MINUTE = 10;
 
     public function __construct(private McpTools $tools) {}
 
@@ -63,11 +68,22 @@ class McpServer
             ? $requested
             : self::DEFAULT_VERSION;
 
+        $accessLine = $token->hasAnyWriteScope()
+            ? sprintf(
+                'Você está conectado ao Financee, um aplicativo de finanças pessoais (acesso de LEITURA e ESCRITA limitada: até %s por operação, %d operações/dia, sem exclusões).',
+                Money::format($token->effectiveMaxWriteAmountCents()),
+                $token->effectiveMaxWritesPerDay(),
+            )
+            : 'Você está conectado ao Financee, um aplicativo de finanças pessoais (acesso SOMENTE LEITURA).';
+
         $instructions = implode("\n", array_filter([
-            'Você está conectado ao Financee, um aplicativo de finanças pessoais (acesso SOMENTE LEITURA).',
+            $accessLine,
             'Todos os valores monetários já são retornados em reais (campo "brl" numérico, "formatted" em pt-BR e "cents" inteiro em centavos). Use "formatted" ou "brl" ao responder ao usuário.',
             'Compras no cartão de crédito entram nas despesas, orçamentos e relatórios pelo mês de VENCIMENTO da fatura (estornos abatem).',
             'Investimentos têm saldo separado e nunca entram no saldo geral, previsão ou relatórios de despesa.',
+            $token->hasAnyWriteScope()
+                ? 'Antes de criar ou alterar registros financeiros, confirme os dados (valor, data, conta ou cartão, categoria) com o usuário quando houver qualquer ambiguidade.'
+                : null,
             $token->instructions ? "\nInstruções do usuário:\n".$token->instructions : null,
         ]));
 
@@ -79,7 +95,7 @@ class McpServer
             'serverInfo' => [
                 'name' => 'financee',
                 'title' => 'Financee',
-                'version' => '1.0.0',
+                'version' => '1.1.0',
             ],
             'instructions' => $instructions,
         ];
@@ -108,6 +124,20 @@ class McpServer
             return $this->error($id, -32003, "Este token não tem permissão para acessar o módulo \"{$scope}\" ({$name}).");
         }
 
+        if ($this->tools->isWriteTool($name)) {
+            $rateKey = "mcp-write:{$token->id}";
+            if (RateLimiter::tooManyAttempts($rateKey, self::MAX_WRITES_PER_MINUTE)) {
+                return $this->error($id, -32029, 'Limite de requisições de escrita por minuto atingido. Aguarde alguns segundos.');
+            }
+
+            $dailyLimit = $token->effectiveMaxWritesPerDay();
+            if ($token->writesToday() >= $dailyLimit) {
+                return $this->error($id, -32029, "Limite diário de escrita atingido para este token ({$dailyLimit} operações/dia).");
+            }
+
+            RateLimiter::hit($rateKey, 60);
+        }
+
         try {
             $data = $this->tools->call($name, $arguments, $token);
         } catch (InvalidArgumentException $e) {
@@ -116,8 +146,12 @@ class McpServer
                 'isError' => true,
             ]);
         } catch (Throwable) {
+            $msg = $this->tools->isWriteTool($name)
+                ? 'Erro interno ao gravar os dados no Financee.'
+                : 'Erro interno ao consultar os dados no Financee.';
+
             return $this->result($id, [
-                'content' => [['type' => 'text', 'text' => 'Erro interno ao consultar os dados no Financee.']],
+                'content' => [['type' => 'text', 'text' => $msg]],
                 'isError' => true,
             ]);
         }

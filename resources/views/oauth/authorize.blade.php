@@ -1,6 +1,6 @@
 <x-layouts.guest title="Autorizar acesso (MCP)">
     <x-slot:subtitle>
-        <strong>{{ $client->name }}</strong> quer consultar seus dados no Financee como <strong>{{ $user->email }}</strong> (somente leitura).
+        <strong>{{ $client->name }}</strong> quer acessar seus dados no Financee como <strong>{{ $user->email }}</strong>. Por padrão, apenas leitura é selecionada.
     </x-slot:subtitle>
 
     <form method="POST" action="{{ route('oauth.authorize.approve') }}" class="space-y-4">
@@ -13,8 +13,8 @@
         <input type="hidden" name="resource" value="{{ $resource }}">
 
         <div class="space-y-2">
-            <p class="text-sm font-medium">Módulos que a IA poderá ler</p>
-            <div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+            <p class="text-sm font-medium">Módulos de leitura</p>
+            <div class="max-h-56 space-y-1.5 overflow-y-auto pr-1">
                 @foreach ($scopeOptions as $scopeKey => $scopeMeta)
                     <label class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-card px-3 py-2 text-sm hover:bg-card-hover">
                         <input type="checkbox" name="scopes[]" value="{{ $scopeKey }}"
@@ -30,6 +30,30 @@
             @error('scopes')
                 <p class="text-sm text-rose-600 dark:text-rose-400">{{ $message }}</p>
             @enderror
+        </div>
+
+        <div class="space-y-2 rounded-xl border border-amber-200 bg-amber-50/50 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
+            <div>
+                <p class="text-sm font-medium text-amber-950 dark:text-amber-200">Permissões de escrita (opcional)</p>
+                <p class="text-xs text-amber-900/80 dark:text-amber-300/80">Desmarcadas por padrão. Nenhuma permissão permite excluir registros.</p>
+            </div>
+            <div class="space-y-1.5">
+                @foreach ($writeScopeOptions as $writeKey => $writeMeta)
+                    <label class="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200/80 bg-card px-3 py-2 text-sm hover:bg-card-hover dark:border-amber-900/60">
+                        <input type="checkbox" name="scopes[]" value="{{ $writeKey }}"
+                               @checked(in_array($writeKey, old('scopes', []), true))
+                               class="mt-0.5 size-4 rounded border-line text-amber-600 focus:ring-amber-500">
+                        <span class="min-w-0 flex-1">
+                            <span class="block font-medium">{{ $writeMeta['label'] }}</span>
+                            <span class="block text-xs text-muted">{{ $writeMeta['description'] }}</span>
+                        </span>
+                    </label>
+                @endforeach
+            </div>
+            <div class="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                <x-ui.select label="Limite por operação" name="max_write_amount_cents" :options="$writeAmountOptions" :selected="old('max_write_amount_cents', '500000')" />
+                <x-ui.select label="Limite diário" name="max_writes_per_day" :options="$writeDailyOptions" :selected="old('max_writes_per_day', '20')" />
+            </div>
         </div>
 
         <x-ui.select label="Limite de histórico" name="max_history_months" :options="$historyOptions" />
