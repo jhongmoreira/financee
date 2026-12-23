@@ -59,7 +59,10 @@ class McpOAuthConsentController extends Controller
             'codeChallengeMethod' => 'S256',
             'resource' => is_string($request->query('resource')) ? $request->query('resource') : '',
             'scopeOptions' => McpToken::SCOPES,
+            'writeScopeOptions' => McpToken::WRITE_SCOPES,
             'historyOptions' => McpToken::HISTORY_OPTIONS,
+            'writeAmountOptions' => McpToken::WRITE_AMOUNT_OPTIONS,
+            'writeDailyOptions' => McpToken::WRITE_DAILY_OPTIONS,
         ]);
     }
 
@@ -91,8 +94,10 @@ class McpOAuthConsentController extends Controller
             'code_challenge_method' => ['required', 'in:S256'],
             'resource' => ['nullable', 'string', 'max:255'],
             'scopes' => ['required', 'array', 'min:1'],
-            'scopes.*' => ['string', Rule::in(array_keys(McpToken::SCOPES))],
+            'scopes.*' => ['string', Rule::in(McpToken::allScopeKeys())],
             'max_history_months' => ['nullable', Rule::in(array_keys(McpToken::HISTORY_OPTIONS))],
+            'max_write_amount_cents' => ['nullable', Rule::in(array_keys(McpToken::WRITE_AMOUNT_OPTIONS))],
+            'max_writes_per_day' => ['nullable', Rule::in(array_keys(McpToken::WRITE_DAILY_OPTIONS))],
             'hide_notes' => ['nullable', 'boolean'],
             'instructions' => ['nullable', 'string', 'max:1000'],
         ], [
@@ -108,6 +113,17 @@ class McpOAuthConsentController extends Controller
             ? (int) $validated['max_history_months']
             : null;
 
+        $scopes = array_values(array_unique($validated['scopes']));
+        $hasWrite = array_intersect($scopes, array_keys(McpToken::WRITE_SCOPES)) !== [];
+
+        $maxWriteAmount = $hasWrite
+            ? McpToken::clampWriteAmount(isset($validated['max_write_amount_cents']) && $validated['max_write_amount_cents'] !== '' ? (int) $validated['max_write_amount_cents'] : null)
+            : null;
+
+        $maxWritesPerDay = $hasWrite
+            ? McpToken::clampWritesPerDay(isset($validated['max_writes_per_day']) && $validated['max_writes_per_day'] !== '' ? (int) $validated['max_writes_per_day'] : null)
+            : null;
+
         $instructions = isset($validated['instructions']) && trim($validated['instructions']) !== ''
             ? trim($validated['instructions'])
             : null;
@@ -120,8 +136,10 @@ class McpOAuthConsentController extends Controller
             'code_challenge' => $validated['code_challenge'],
             'code_challenge_method' => 'S256',
             'resource' => isset($validated['resource']) && $validated['resource'] !== '' ? $validated['resource'] : null,
-            'scopes' => array_values($validated['scopes']),
+            'scopes' => $scopes,
             'max_history_months' => $months,
+            'max_write_amount_cents' => $maxWriteAmount,
+            'max_writes_per_day' => $maxWritesPerDay,
             'hide_notes' => (bool) ($validated['hide_notes'] ?? false),
             'instructions' => $instructions,
             'expires_at' => now()->addMinutes(5),

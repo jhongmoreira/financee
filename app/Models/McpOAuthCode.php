@@ -19,6 +19,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $resource
  * @property list<string> $scopes
  * @property int|null $max_history_months
+ * @property int|null $max_write_amount_cents
+ * @property int|null $max_writes_per_day
  * @property bool $hide_notes
  * @property string|null $instructions
  * @property CarbonImmutable $expires_at
@@ -39,6 +41,8 @@ class McpOAuthCode extends Model
         'resource',
         'scopes',
         'max_history_months',
+        'max_write_amount_cents',
+        'max_writes_per_day',
         'hide_notes',
         'instructions',
         'expires_at',
@@ -50,6 +54,8 @@ class McpOAuthCode extends Model
         return [
             'scopes' => 'array',
             'max_history_months' => 'integer',
+            'max_write_amount_cents' => 'integer',
+            'max_writes_per_day' => 'integer',
             'hide_notes' => 'boolean',
             'expires_at' => 'datetime',
             'used_at' => 'datetime',

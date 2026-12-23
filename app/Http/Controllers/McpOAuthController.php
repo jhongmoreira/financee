@@ -22,9 +22,9 @@ class McpOAuthController extends Controller
         return $this->json([
             'resource' => url('/mcp'),
             'authorization_servers' => [url('/')],
-            'scopes_supported' => ['mcp:read'],
+            'scopes_supported' => ['mcp:read', 'mcp:write'],
             'bearer_methods_supported' => ['header'],
-            'resource_name' => 'Financee MCP (Somente Leitura)',
+            'resource_name' => 'Financee MCP',
         ]);
     }
 
@@ -40,7 +40,7 @@ class McpOAuthController extends Controller
             'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'token_endpoint_auth_methods_supported' => ['none', 'client_secret_post', 'client_secret_basic'],
             'code_challenge_methods_supported' => ['S256'],
-            'scopes_supported' => ['mcp:read'],
+            'scopes_supported' => ['mcp:read', 'mcp:write'],
         ]);
     }
 
@@ -170,6 +170,8 @@ class McpOAuthController extends Controller
             'name' => $client->name,
             'scopes' => $authCode->scopes,
             'max_history_months' => $authCode->max_history_months,
+            'max_write_amount_cents' => $authCode->max_write_amount_cents,
+            'max_writes_per_day' => $authCode->max_writes_per_day,
             'hide_notes' => $authCode->hide_notes,
             'instructions' => $authCode->instructions,
         ]);
@@ -178,6 +180,7 @@ class McpOAuthController extends Controller
             $issued['access_token'],
             $issued['refresh_token'],
             $issued['expires_in'],
+            $issued['token'],
         );
     }
 
@@ -217,6 +220,7 @@ class McpOAuthController extends Controller
             $rotated['access_token'],
             $rotated['refresh_token'],
             $rotated['expires_in'],
+            $token,
         );
     }
 
@@ -247,14 +251,16 @@ class McpOAuthController extends Controller
         return ! in_array($scheme, ['javascript', 'data', 'vbscript', 'file'], true);
     }
 
-    private function tokenResponse(string $accessToken, string $refreshToken, int $expiresIn): JsonResponse
+    private function tokenResponse(string $accessToken, string $refreshToken, int $expiresIn, McpToken $token): JsonResponse
     {
+        $scope = $token->hasAnyWriteScope() ? 'mcp:read mcp:write' : 'mcp:read';
+
         $response = $this->json([
             'access_token' => $accessToken,
             'token_type' => 'Bearer',
             'expires_in' => $expiresIn,
             'refresh_token' => $refreshToken,
-            'scope' => 'mcp:read',
+            'scope' => $scope,
         ]);
 
         $response->headers->set('Cache-Control', 'no-store');

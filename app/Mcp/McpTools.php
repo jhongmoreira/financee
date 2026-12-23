@@ -3,6 +3,7 @@
 namespace App\Mcp;
 
 use App\Models\Account;
+use App\Models\Budget;
 use App\Models\Category;
 use App\Models\CreditCard;
 use App\Models\InvestmentAsset;
@@ -10,6 +11,7 @@ use App\Models\InvestmentPortfolio;
 use App\Models\Invoice;
 use App\Models\InvoicePayment;
 use App\Models\McpToken;
+use App\Models\McpWriteLog;
 use App\Models\Recurrence;
 use App\Models\Transaction;
 use App\Services\AccountBalanceService;
@@ -18,16 +20,18 @@ use App\Services\ForecastService;
 use App\Services\InvestmentService;
 use App\Services\InvoiceService;
 use App\Services\MonthSummary;
+use App\Services\RecurrenceService;
 use App\Services\ReportService;
 use App\Support\Money;
 use App\Support\Month;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use stdClass;
 
 /**
- * Catálogo e execução das tools SOMENTE LEITURA expostas pelo servidor MCP.
- * Nenhuma tool cria, altera ou remove registros no banco.
+ * Catálogo e execução das tools de leitura e escrita (opt-in com limites e auditoria) do servidor MCP.
+ * Nenhuma tool executa exclusão definitiva de registros, contas ou cartões.
  */
 class McpTools
 {
@@ -38,8 +42,29 @@ class McpTools
         'openWorldHint' => false,
     ];
 
+    private const WRITE_ANNOTATIONS = [
+        'readOnlyHint' => false,
+        'destructiveHint' => false,
+        'idempotentHint' => false,
+        'openWorldHint' => false,
+    ];
+
+    private const IDEMPOTENT_WRITE_ANNOTATIONS = [
+        'readOnlyHint' => false,
+        'destructiveHint' => false,
+        'idempotentHint' => true,
+        'openWorldHint' => false,
+    ];
+
+    private const MAX_DESCRIPTION_LENGTH = 120;
+
+    private const MAX_NOTES_LENGTH = 1000;
+
+    private const MAX_CATEGORY_NAME_LENGTH = 60;
+
     /** @var array<string, string> tool_name => scope */
     private const TOOL_SCOPES = [
+        // Leitura
         'get_month_summary' => 'summary',
         'list_accounts' => 'accounts',
         'search_transactions' => 'transactions',
@@ -51,6 +76,23 @@ class McpTools
         'get_investments' => 'investments',
         'get_spending_report' => 'reports',
         'list_recurrences' => 'recurrences',
+        // Escrita (opt-in explícito, sem exclusão)
+        'create_transaction' => 'transactions:write',
+        'update_transaction' => 'transactions:write',
+        'set_transaction_paid' => 'transactions:write',
+        'create_category' => 'categories:write',
+        'set_budget' => 'budgets:write',
+        'create_recurrence' => 'recurrences:write',
+    ];
+
+    /** @var list<string> */
+    private const WRITE_TOOLS = [
+        'create_transaction',
+        'update_transaction',
+        'set_transaction_paid',
+        'create_category',
+        'set_budget',
+        'create_recurrence',
     ];
 
     public function __construct(
@@ -61,11 +103,17 @@ class McpTools
         private ForecastService $forecast,
         private InvestmentService $investments,
         private ReportService $reports,
+        private RecurrenceService $recurrences,
     ) {}
 
     public function scopeFor(string $name): ?string
     {
         return self::TOOL_SCOPES[$name] ?? null;
+    }
+
+    public function isWriteTool(string $name): bool
+    {
+        return in_array($name, self::WRITE_TOOLS, true);
     }
 
     /** @return list<array<string, mixed>> */
@@ -166,6 +214,93 @@ class McpTools
                     'include_ended' => ['type' => 'boolean', 'description' => 'Incluir fixos já encerrados (padrão: false).'],
                 ],
             ),
+            $this->def(
+                'create_transaction',
+                'Cria um novo lançamento (despesa ou receita) em uma conta OU em um cartão de crédito (respeita fechamento/vencimento da fatura e limites do token).',
+                [
+                    'type' => ['type' => 'string', 'enum' => ['expense', 'income'], 'description' => 'Tipo do lançamento.'],
+                    'description' => ['type' => 'string', 'description' => 'Descrição curta (1 a 120 caracteres).'],
+                    'amount_brl' => ['type' => 'number', 'description' => 'Valor em reais (ex.: 45.90). Informe amount_brl OU amount_cents.'],
+                    'amount_cents' => ['type' => 'integer', 'description' => 'Valor em centavos (ex.: 4590). Informe amount_brl OU amount_cents.'],
+                    'date' => ['type' => 'string', 'description' => 'Data do lançamento YYYY-MM-DD (padrão: hoje).'],
+                    'account_id' => ['type' => 'integer', 'description' => 'ID da conta ativa (obrigatório se não informar credit_card_id).'],
+                    'credit_card_id' => ['type' => 'integer', 'description' => 'ID do cartão ativo (obrigatório se não informar account_id).'],
+                    'category_id' => ['type' => 'integer', 'description' => 'ID da categoria ou subcategoria (mesmo tipo).'],
+                    'is_paid' => ['type' => 'boolean', 'description' => 'Apenas para lançamentos em conta: efetivado/pago (padrão: true se data <= hoje).'],
+                    'notes' => ['type' => 'string', 'description' => 'Observação opcional (máx. 1000 caracteres).'],
+                ],
+                ['type', 'description'],
+                self::WRITE_ANNOTATIONS,
+            ),
+            $this->def(
+                'update_transaction',
+                'Edita um lançamento existente (não permite alterar ajustes de saldo, trocar conta/cartão ou alterar valor/data de parcelas).',
+                [
+                    'id' => ['type' => 'integer', 'description' => 'ID do lançamento.'],
+                    'description' => ['type' => 'string', 'description' => 'Nova descrição (1 a 120 caracteres).'],
+                    'amount_brl' => ['type' => 'number', 'description' => 'Novo valor em reais.'],
+                    'amount_cents' => ['type' => 'integer', 'description' => 'Novo valor em centavos.'],
+                    'date' => ['type' => 'string', 'description' => 'Nova data YYYY-MM-DD.'],
+                    'category_id' => ['type' => ['integer', 'null'], 'description' => 'Novo ID de categoria (ou null para limpar).'],
+                    'notes' => ['type' => ['string', 'null'], 'description' => 'Nova observação (ou null para limpar).'],
+                ],
+                ['id'],
+                self::IDEMPOTENT_WRITE_ANNOTATIONS,
+            ),
+            $this->def(
+                'set_transaction_paid',
+                'Marca um lançamento em conta como pago/efetivado ou pendente. Compras no cartão são quitadas pelo pagamento da fatura.',
+                [
+                    'id' => ['type' => 'integer', 'description' => 'ID do lançamento em conta.'],
+                    'is_paid' => ['type' => 'boolean', 'description' => 'true para efetivar/pagar, false para voltar a pendente.'],
+                    'paid_at' => ['type' => 'string', 'description' => 'Data do pagamento YYYY-MM-DD (opcional quando is_paid=true; padrão: data do lançamento).'],
+                ],
+                ['id', 'is_paid'],
+                self::IDEMPOTENT_WRITE_ANNOTATIONS,
+            ),
+            $this->def(
+                'create_category',
+                'Cria uma categoria ou subcategoria (máx. 2 níveis) de receita ou despesa.',
+                [
+                    'type' => ['type' => 'string', 'enum' => ['expense', 'income'], 'description' => 'Tipo da categoria.'],
+                    'name' => ['type' => 'string', 'description' => 'Nome da categoria (1 a 60 caracteres).'],
+                    'parent_id' => ['type' => 'integer', 'description' => 'ID da categoria pai (opcional, para criar subcategoria).'],
+                    'color' => ['type' => 'string', 'description' => 'Cor hexadecimal #RRGGBB (opcional).'],
+                ],
+                ['type', 'name'],
+                self::WRITE_ANNOTATIONS,
+            ),
+            $this->def(
+                'set_budget',
+                'Define ou atualiza o orçamento mensal (ou padrão) de uma categoria principal de despesa.',
+                [
+                    'category_id' => ['type' => 'integer', 'description' => 'ID da categoria principal de despesa.'],
+                    'amount_brl' => ['type' => 'number', 'description' => 'Valor do orçamento em reais.'],
+                    'amount_cents' => ['type' => 'integer', 'description' => 'Valor do orçamento em centavos.'],
+                    'month' => ['type' => 'string', 'description' => 'Mês YYYY-MM (omita para definir o orçamento padrão de todos os meses).'],
+                ],
+                ['category_id'],
+                self::IDEMPOTENT_WRITE_ANNOTATIONS,
+            ),
+            $this->def(
+                'create_recurrence',
+                'Cria um lançamento fixo/recorrente (salário, aluguel, assinatura) em uma conta ou cartão.',
+                [
+                    'type' => ['type' => 'string', 'enum' => ['expense', 'income'], 'description' => 'Tipo do lançamento fixo.'],
+                    'description' => ['type' => 'string', 'description' => 'Descrição curta (1 a 120 caracteres).'],
+                    'amount_brl' => ['type' => 'number', 'description' => 'Valor em reais.'],
+                    'amount_cents' => ['type' => 'integer', 'description' => 'Valor em centavos.'],
+                    'frequency' => ['type' => 'string', 'enum' => array_keys(Recurrence::FREQUENCIES), 'description' => 'Frequência da recorrência.'],
+                    'start_date' => ['type' => 'string', 'description' => 'Data inicial YYYY-MM-DD.'],
+                    'end_date' => ['type' => 'string', 'description' => 'Data final YYYY-MM-DD (opcional).'],
+                    'account_id' => ['type' => 'integer', 'description' => 'ID da conta ativa (ou informe credit_card_id).'],
+                    'credit_card_id' => ['type' => 'integer', 'description' => 'ID do cartão ativo (ou informe account_id).'],
+                    'category_id' => ['type' => 'integer', 'description' => 'ID da categoria (mesmo tipo).'],
+                    'auto_mark_paid' => ['type' => 'boolean', 'description' => 'Efetivar automaticamente no dia (padrão: false).'],
+                ],
+                ['type', 'description', 'frequency', 'start_date'],
+                self::WRITE_ANNOTATIONS,
+            ),
         ];
 
         return array_values(array_filter(
@@ -192,6 +327,12 @@ class McpTools
             'get_investments' => $this->getInvestments($args),
             'get_spending_report' => $this->getSpendingReport($args, $token),
             'list_recurrences' => $this->listRecurrences($args),
+            'create_transaction' => $this->createTransaction($args, $token),
+            'update_transaction' => $this->updateTransaction($args, $token),
+            'set_transaction_paid' => $this->setTransactionPaid($args, $token),
+            'create_category' => $this->createCategory($args, $token),
+            'set_budget' => $this->setBudget($args, $token),
+            'create_recurrence' => $this->createRecurrence($args, $token),
             default => throw new InvalidArgumentException("Tool desconhecida: {$name}"),
         };
     }
@@ -788,6 +929,639 @@ class McpTools
         ];
     }
 
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function createTransaction(array $args, McpToken $token): array
+    {
+        $type = $args['type'] ?? null;
+        if (! in_array($type, ['expense', 'income'], true)) {
+            throw new InvalidArgumentException('Parâmetro "type" deve ser "expense" ou "income".');
+        }
+
+        $description = $this->cleanRequiredString($args['description'] ?? null, 'description', self::MAX_DESCRIPTION_LENGTH);
+        $amount = $this->parseWriteAmount($args, $token);
+        $date = $this->parseDate($args['date'] ?? null) ?? CarbonImmutable::today();
+        $this->enforceWriteDateBounds($date, $token);
+
+        $accountId = $this->optionalInt($args['account_id'] ?? null, 'account_id');
+        $cardId = $this->optionalInt($args['credit_card_id'] ?? null, 'credit_card_id');
+
+        if (($accountId === null) === ($cardId === null)) {
+            throw new InvalidArgumentException('Informe exatamente um destino: account_id OU credit_card_id.');
+        }
+
+        $category = $this->resolveCategory($this->optionalInt($args['category_id'] ?? null, 'category_id'), $type);
+        $notes = $this->cleanOptionalString($args['notes'] ?? null, 'notes', self::MAX_NOTES_LENGTH);
+
+        $account = null;
+        $card = null;
+
+        if ($accountId !== null) {
+            /** @var Account|null $account */
+            $account = Account::query()->active()->find($accountId);
+            if (! $account) {
+                throw new InvalidArgumentException('Conta não encontrada ou arquivada.');
+            }
+        } else {
+            /** @var CreditCard|null $card */
+            $card = CreditCard::query()->active()->find($cardId);
+            if (! $card) {
+                throw new InvalidArgumentException('Cartão de crédito não encontrado ou arquivado.');
+            }
+        }
+
+        $isPaid = null;
+        if ($account !== null) {
+            $isPaid = array_key_exists('is_paid', $args)
+                ? (bool) $args['is_paid']
+                : $date->lessThanOrEqualTo(CarbonImmutable::today());
+        }
+
+        $tx = DB::transaction(function () use ($type, $description, $notes, $amount, $date, $account, $card, $category, $isPaid, $token): Transaction {
+            $invoiceId = null;
+            if ($card !== null) {
+                $invoice = $this->invoices->invoiceFor($card, $date);
+                $invoiceId = $invoice->id;
+            }
+
+            /** @var Transaction $tx */
+            $tx = Transaction::query()->create([
+                'type' => $type,
+                'description' => $description,
+                'notes' => $notes,
+                'amount' => $amount,
+                'date' => $date,
+                'paid_at' => $isPaid ? $date : null,
+                'account_id' => $account?->id,
+                'credit_card_id' => $card?->id,
+                'invoice_id' => $invoiceId,
+                'category_id' => $category?->id,
+                'is_adjustment' => false,
+            ]);
+
+            $target = $card ? "cartão {$card->name}" : "conta {$account->name}";
+            $this->logWrite($token, 'create_transaction', 'Transaction', $tx->id, $amount, "Criou {$description} (".Money::format($amount).") em {$target}");
+
+            return $tx;
+        });
+
+        $tx->load(['category', 'account', 'creditCard', 'invoice']);
+
+        return [
+            'status' => 'created',
+            'transaction' => $this->formatTransaction($tx, $token),
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function updateTransaction(array $args, McpToken $token): array
+    {
+        $id = $this->optionalInt($args['id'] ?? null, 'id');
+        if ($id === null) {
+            throw new InvalidArgumentException('Parâmetro "id" é obrigatório.');
+        }
+
+        /** @var Transaction|null $tx */
+        $tx = Transaction::query()->with(['creditCard', 'account', 'category', 'invoice'])->find($id);
+        if (! $tx) {
+            throw new InvalidArgumentException('Lançamento não encontrado.');
+        }
+
+        if ($tx->is_adjustment) {
+            throw new InvalidArgumentException('Ajustes de saldo não podem ser alterados via MCP.');
+        }
+
+        $changes = [];
+
+        if (array_key_exists('description', $args)) {
+            $changes['description'] = $this->cleanRequiredString($args['description'], 'description', self::MAX_DESCRIPTION_LENGTH);
+        }
+
+        if (array_key_exists('notes', $args)) {
+            $changes['notes'] = $args['notes'] === null
+                ? null
+                : $this->cleanOptionalString($args['notes'], 'notes', self::MAX_NOTES_LENGTH);
+        }
+
+        if (array_key_exists('category_id', $args)) {
+            if ($args['category_id'] === null) {
+                $changes['category_id'] = null;
+            } else {
+                $category = $this->resolveCategory($this->optionalInt($args['category_id'], 'category_id'), $tx->type);
+                $changes['category_id'] = $category?->id;
+            }
+        }
+
+        $hasAmount = array_key_exists('amount_brl', $args) || array_key_exists('amount_cents', $args);
+        if ($hasAmount) {
+            if ($tx->installment_plan_id !== null) {
+                throw new InvalidArgumentException('Não é permitido alterar o valor de uma parcela via MCP.');
+            }
+            $changes['amount'] = $this->parseWriteAmount($args, $token);
+        }
+
+        if (array_key_exists('date', $args)) {
+            if ($tx->installment_plan_id !== null) {
+                throw new InvalidArgumentException('Não é permitido alterar a data de uma parcela via MCP.');
+            }
+            $newDate = $this->parseDate($args['date']);
+            if ($newDate === null) {
+                throw new InvalidArgumentException('Informe uma data válida no formato YYYY-MM-DD.');
+            }
+            $this->enforceWriteDateBounds($newDate, $token);
+            $changes['date'] = $newDate;
+        }
+
+        if ($changes === []) {
+            throw new InvalidArgumentException('Informe pelo menos um campo para atualizar.');
+        }
+
+        DB::transaction(function () use ($tx, &$changes, $token): void {
+            if (isset($changes['date']) && $tx->isCard() && $tx->creditCard !== null) {
+                $invoice = $this->invoices->invoiceFor($tx->creditCard, $changes['date']);
+                $changes['invoice_id'] = $invoice->id;
+            }
+
+            $tx->update($changes);
+
+            $this->logWrite(
+                $token,
+                'update_transaction',
+                'Transaction',
+                $tx->id,
+                (int) $tx->amount,
+                "Editou {$tx->description} (campos: ".implode(', ', array_keys($changes)).')',
+            );
+        });
+
+        $tx->load(['category', 'account', 'creditCard', 'invoice']);
+
+        return [
+            'status' => 'updated',
+            'transaction' => $this->formatTransaction($tx, $token),
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function setTransactionPaid(array $args, McpToken $token): array
+    {
+        $id = $this->optionalInt($args['id'] ?? null, 'id');
+        if ($id === null) {
+            throw new InvalidArgumentException('Parâmetro "id" é obrigatório.');
+        }
+
+        if (! array_key_exists('is_paid', $args) || ! is_bool($args['is_paid'])) {
+            throw new InvalidArgumentException('Parâmetro "is_paid" (boolean) é obrigatório.');
+        }
+
+        /** @var Transaction|null $tx */
+        $tx = Transaction::query()->with(['category', 'account', 'creditCard', 'invoice'])->find($id);
+        if (! $tx) {
+            throw new InvalidArgumentException('Lançamento não encontrado.');
+        }
+
+        if ($tx->is_adjustment) {
+            throw new InvalidArgumentException('Ajustes de saldo não podem ser alterados via MCP.');
+        }
+
+        if ($tx->isCard()) {
+            throw new InvalidArgumentException('Compras no cartão são quitadas pelo pagamento da fatura.');
+        }
+
+        $isPaid = $args['is_paid'];
+        $paidAt = null;
+
+        if ($isPaid) {
+            $paidAt = $this->parseDate($args['paid_at'] ?? null) ?? $tx->date;
+            $this->enforceWriteDateBounds($paidAt, $token);
+        }
+
+        DB::transaction(function () use ($tx, $paidAt, $isPaid, $token): void {
+            $tx->update(['paid_at' => $paidAt]);
+            $label = $isPaid ? 'efetivado' : 'pendente';
+            $this->logWrite($token, 'set_transaction_paid', 'Transaction', $tx->id, (int) $tx->amount, "Marcou {$tx->description} como {$label}");
+        });
+
+        return [
+            'status' => 'updated',
+            'transaction' => $this->formatTransaction($tx->fresh(['category', 'account', 'creditCard', 'invoice']) ?? $tx, $token),
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function createCategory(array $args, McpToken $token): array
+    {
+        $type = $args['type'] ?? null;
+        if (! in_array($type, ['expense', 'income'], true)) {
+            throw new InvalidArgumentException('Parâmetro "type" deve ser "expense" ou "income".');
+        }
+
+        $name = $this->cleanRequiredString($args['name'] ?? null, 'name', self::MAX_CATEGORY_NAME_LENGTH);
+        $parentId = $this->optionalInt($args['parent_id'] ?? null, 'parent_id');
+
+        if ($parentId !== null) {
+            /** @var Category|null $parent */
+            $parent = Category::query()->whereNull('archived_at')->find($parentId);
+            if (! $parent) {
+                throw new InvalidArgumentException('Categoria pai não encontrada ou arquivada.');
+            }
+            if ($parent->parent_id !== null) {
+                throw new InvalidArgumentException('O Financee permite no máximo 2 níveis (categoria e subcategoria).');
+            }
+            if ($parent->type !== $type) {
+                throw new InvalidArgumentException('A subcategoria deve ter o mesmo tipo da categoria pai.');
+            }
+        }
+
+        $duplicate = Category::query()
+            ->where('type', $type)
+            ->where('parent_id', $parentId)
+            ->whereRaw('LOWER(name) = ?', [mb_strtolower($name)])
+            ->exists();
+
+        if ($duplicate) {
+            throw new InvalidArgumentException("Já existe uma categoria chamada \"{$name}\" nesse nível.");
+        }
+
+        $color = is_string($args['color'] ?? null) && preg_match('/^#[0-9a-fA-F]{6}$/', $args['color'])
+            ? strtolower($args['color'])
+            : ($type === 'income' ? '#10b981' : '#6366f1');
+
+        $category = DB::transaction(function () use ($type, $name, $parentId, $color, $token): Category {
+            /** @var Category $category */
+            $category = Category::query()->create([
+                'type' => $type,
+                'name' => $name,
+                'parent_id' => $parentId,
+                'color' => $color,
+                'icon' => 'tag',
+            ]);
+
+            $this->logWrite($token, 'create_category', 'Category', $category->id, null, "Criou categoria {$name}");
+
+            return $category;
+        });
+
+        return [
+            'status' => 'created',
+            'category' => [
+                'id' => $category->id,
+                'name' => $category->name,
+                'type' => $category->type,
+                'parent_id' => $category->parent_id,
+                'color' => $category->color,
+            ],
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function setBudget(array $args, McpToken $token): array
+    {
+        $categoryId = $this->optionalInt($args['category_id'] ?? null, 'category_id');
+        if ($categoryId === null) {
+            throw new InvalidArgumentException('Parâmetro "category_id" é obrigatório.');
+        }
+
+        /** @var Category|null $category */
+        $category = Category::query()->whereNull('archived_at')->find($categoryId);
+        if (! $category || $category->type !== 'expense' || $category->parent_id !== null) {
+            throw new InvalidArgumentException('Informe uma categoria principal de despesa ativa.');
+        }
+
+        $amount = $this->parseWriteAmount($args, $token);
+        $monthKey = null;
+
+        if (is_string($args['month'] ?? null) && $args['month'] !== '') {
+            $month = $this->parseMonth($args['month']);
+            $this->enforceMinMonth($month, $token);
+            $monthKey = Month::key($month);
+        }
+
+        $budget = DB::transaction(function () use ($category, $monthKey, $amount, $token): Budget {
+            /** @var Budget $budget */
+            $budget = Budget::query()->updateOrCreate(
+                ['category_id' => $category->id, 'month' => $monthKey],
+                ['amount' => $amount],
+            );
+
+            $periodLabel = $monthKey ? "em {$monthKey}" : '(padrão)';
+            $this->logWrite($token, 'set_budget', 'Budget', $budget->id, $amount, "Definiu orçamento de {$category->name} {$periodLabel}: ".Money::format($amount));
+
+            return $budget;
+        });
+
+        return [
+            'status' => 'saved',
+            'budget' => [
+                'id' => $budget->id,
+                'category_id' => $category->id,
+                'category' => $category->name,
+                'month' => $monthKey,
+                'is_default' => $monthKey === null,
+                'amount' => $this->money($amount),
+            ],
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $args
+     * @return array<string, mixed>
+     */
+    private function createRecurrence(array $args, McpToken $token): array
+    {
+        $type = $args['type'] ?? null;
+        if (! in_array($type, ['expense', 'income'], true)) {
+            throw new InvalidArgumentException('Parâmetro "type" deve ser "expense" ou "income".');
+        }
+
+        $description = $this->cleanRequiredString($args['description'] ?? null, 'description', self::MAX_DESCRIPTION_LENGTH);
+        $amount = $this->parseWriteAmount($args, $token);
+
+        $frequency = $args['frequency'] ?? null;
+        if (! is_string($frequency) || ! array_key_exists($frequency, Recurrence::FREQUENCIES)) {
+            throw new InvalidArgumentException('Frequência inválida. Opções: '.implode(', ', array_keys(Recurrence::FREQUENCIES)).'.');
+        }
+
+        $startDate = $this->parseDate($args['start_date'] ?? null);
+        if ($startDate === null) {
+            throw new InvalidArgumentException('Parâmetro "start_date" (YYYY-MM-DD) é obrigatório.');
+        }
+        $this->enforceWriteDateBounds($startDate, $token);
+
+        $endDate = $this->parseDate($args['end_date'] ?? null);
+        if ($endDate !== null && $endDate->lessThan($startDate)) {
+            throw new InvalidArgumentException('A data final não pode ser anterior à data inicial.');
+        }
+
+        $accountId = $this->optionalInt($args['account_id'] ?? null, 'account_id');
+        $cardId = $this->optionalInt($args['credit_card_id'] ?? null, 'credit_card_id');
+        if (($accountId === null) === ($cardId === null)) {
+            throw new InvalidArgumentException('Informe exatamente um destino: account_id OU credit_card_id.');
+        }
+
+        $account = $accountId !== null ? Account::query()->active()->find($accountId) : null;
+        if ($accountId !== null && ! $account) {
+            throw new InvalidArgumentException('Conta não encontrada ou arquivada.');
+        }
+
+        $card = $cardId !== null ? CreditCard::query()->active()->find($cardId) : null;
+        if ($cardId !== null && ! $card) {
+            throw new InvalidArgumentException('Cartão de crédito não encontrado ou arquivado.');
+        }
+
+        $category = $this->resolveCategory($this->optionalInt($args['category_id'] ?? null, 'category_id'), $type);
+        $autoMarkPaid = $account !== null && (bool) ($args['auto_mark_paid'] ?? false);
+
+        $recurrence = DB::transaction(function () use ($type, $description, $amount, $category, $account, $card, $frequency, $startDate, $endDate, $autoMarkPaid, $token): Recurrence {
+            /** @var Recurrence $recurrence */
+            $recurrence = Recurrence::query()->create([
+                'type' => $type,
+                'description' => $description,
+                'amount' => $amount,
+                'category_id' => $category?->id,
+                'account_id' => $account?->id,
+                'credit_card_id' => $card?->id,
+                'frequency' => $frequency,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'auto_mark_paid' => $autoMarkPaid,
+            ]);
+
+            $this->recurrences->generate($recurrence);
+
+            $this->logWrite($token, 'create_recurrence', 'Recurrence', $recurrence->id, $amount, "Criou fixo {$description} (".Money::format($amount).')');
+
+            return $recurrence;
+        });
+
+        return [
+            'status' => 'created',
+            'recurrence' => [
+                'id' => $recurrence->id,
+                'type' => $recurrence->type,
+                'description' => $recurrence->description,
+                'amount' => $this->money($recurrence->amount),
+                'frequency' => $recurrence->frequency,
+                'frequency_label' => $recurrence->frequencyLabel(),
+                'start_date' => $recurrence->start_date->toDateString(),
+                'end_date' => $recurrence->end_date?->toDateString(),
+                'category' => $category?->name,
+                'account' => $account?->name,
+                'credit_card' => $card?->name,
+                'auto_mark_paid' => $recurrence->auto_mark_paid,
+            ],
+            'quota' => $this->quotaPayload($token),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function formatTransaction(Transaction $t, McpToken $token): array
+    {
+        $item = [
+            'id' => $t->id,
+            'type' => $t->type,
+            'description' => $t->description,
+            'amount' => $this->money($t->amount),
+            'date' => $t->date->toDateString(),
+            'paid_at' => $t->paid_at?->toDateString(),
+            'is_paid' => $t->paid_at !== null,
+            'category_id' => $t->category_id,
+            'category' => $t->category?->name,
+            'account_id' => $t->account_id,
+            'account' => $t->account?->name,
+            'credit_card_id' => $t->credit_card_id,
+            'credit_card' => $t->creditCard?->name,
+            'invoice_month' => $t->invoice?->reference_month,
+            'installment' => $t->installmentLabel(),
+            'is_recurring' => $t->recurrence_id !== null,
+        ];
+
+        if (! $token->hide_notes) {
+            $item['notes'] = $t->notes;
+        }
+
+        return $item;
+    }
+
+    /** @return array{used_today: int, daily_limit: int, remaining_today: int, max_amount: array{brl: float, formatted: string, cents: int}} */
+    private function quotaPayload(McpToken $token): array
+    {
+        $used = $token->writesToday();
+        $limit = $token->effectiveMaxWritesPerDay();
+
+        return [
+            'used_today' => $used,
+            'daily_limit' => $limit,
+            'remaining_today' => max(0, $limit - $used),
+            'max_amount' => $this->money($token->effectiveMaxWriteAmountCents()),
+        ];
+    }
+
+    private function logWrite(McpToken $token, string $tool, string $subjectType, int $subjectId, ?int $amountCents, string $summary): void
+    {
+        McpWriteLog::query()->create([
+            'mcp_token_id' => $token->id,
+            'user_id' => $token->user_id,
+            'tool' => $tool,
+            'subject_type' => $subjectType,
+            'subject_id' => $subjectId,
+            'amount_cents' => $amountCents,
+            'summary' => mb_substr($summary, 0, 250),
+            'created_at' => now(),
+        ]);
+    }
+
+    /** @param array<string, mixed> $args */
+    private function parseWriteAmount(array $args, McpToken $token): int
+    {
+        $hasBrl = array_key_exists('amount_brl', $args) && $args['amount_brl'] !== null;
+        $hasCents = array_key_exists('amount_cents', $args) && $args['amount_cents'] !== null;
+
+        if (! $hasBrl && ! $hasCents) {
+            throw new InvalidArgumentException('Informe o valor usando "amount_brl" (em reais) ou "amount_cents" (em centavos).');
+        }
+
+        if ($hasBrl && $hasCents) {
+            throw new InvalidArgumentException('Informe apenas "amount_brl" OU "amount_cents", não ambos.');
+        }
+
+        if ($hasCents) {
+            if (! is_int($args['amount_cents']) && ! (is_numeric($args['amount_cents']) && floor((float) $args['amount_cents']) == (float) $args['amount_cents'])) {
+                throw new InvalidArgumentException('O parâmetro "amount_cents" deve ser um número inteiro.');
+            }
+            $cents = (int) $args['amount_cents'];
+        } else {
+            if (! is_numeric($args['amount_brl']) || ! is_finite((float) $args['amount_brl'])) {
+                throw new InvalidArgumentException('O parâmetro "amount_brl" deve ser um número válido.');
+            }
+            $cents = (int) round((float) $args['amount_brl'] * 100);
+        }
+
+        if ($cents <= 0) {
+            throw new InvalidArgumentException('O valor deve ser maior que zero.');
+        }
+
+        $maxAllowed = $token->effectiveMaxWriteAmountCents();
+        if ($cents > $maxAllowed) {
+            throw new InvalidArgumentException(
+                'Valor acima do limite permitido por este token (máx. '.Money::format($maxAllowed).' por operação).'
+            );
+        }
+
+        return $cents;
+    }
+
+    private function enforceWriteDateBounds(CarbonImmutable $date, McpToken $token): void
+    {
+        $minDate = $token->minDate();
+        if ($minDate !== null && $date->lessThan($minDate)) {
+            throw new InvalidArgumentException(
+                "Este token só permite alterar dados a partir de {$minDate->format('Y-m')} (limite de {$token->max_history_months} meses)."
+            );
+        }
+
+        $today = CarbonImmutable::today();
+        if ($date->lessThan($today->subYears(2))) {
+            throw new InvalidArgumentException('Data antiga demais para operações via MCP (máximo: 2 anos no passado).');
+        }
+
+        if ($date->greaterThan($today->addYear())) {
+            throw new InvalidArgumentException('Data futura demais para operações via MCP (máximo: 1 ano no futuro).');
+        }
+    }
+
+    private function resolveCategory(?int $categoryId, string $type): ?Category
+    {
+        if ($categoryId === null) {
+            return null;
+        }
+
+        /** @var Category|null $category */
+        $category = Category::query()->whereNull('archived_at')->find($categoryId);
+        if (! $category) {
+            throw new InvalidArgumentException('Categoria não encontrada ou arquivada.');
+        }
+
+        if ($category->type !== $type) {
+            throw new InvalidArgumentException('A categoria selecionada não corresponde ao tipo do lançamento.');
+        }
+
+        return $category;
+    }
+
+    private function cleanRequiredString(mixed $value, string $field, int $maxLength): string
+    {
+        if (! is_string($value) || trim($value) === '') {
+            throw new InvalidArgumentException("Parâmetro \"{$field}\" é obrigatório.");
+        }
+
+        $clean = trim($value);
+        if (mb_strlen($clean) > $maxLength) {
+            throw new InvalidArgumentException("Parâmetro \"{$field}\" excede o limite de {$maxLength} caracteres.");
+        }
+
+        return $clean;
+    }
+
+    private function cleanOptionalString(mixed $value, string $field, int $maxLength): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (! is_string($value)) {
+            throw new InvalidArgumentException("Parâmetro \"{$field}\" deve ser texto.");
+        }
+
+        $clean = trim($value);
+        if ($clean === '') {
+            return null;
+        }
+
+        if (mb_strlen($clean) > $maxLength) {
+            throw new InvalidArgumentException("Parâmetro \"{$field}\" excede o limite de {$maxLength} caracteres.");
+        }
+
+        return $clean;
+    }
+
+    private function optionalInt(mixed $value, string $field): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (! is_int($value) && ! (is_string($value) && ctype_digit($value))) {
+            throw new InvalidArgumentException("Parâmetro \"{$field}\" deve ser um inteiro positivo.");
+        }
+
+        $int = (int) $value;
+        if ($int <= 0) {
+            throw new InvalidArgumentException("Parâmetro \"{$field}\" deve ser um inteiro positivo.");
+        }
+
+        return $int;
+    }
+
     /** @return array{brl: float, formatted: string, cents: int} */
     private function money(int $cents): array
     {
@@ -823,7 +1597,11 @@ class McpTools
 
         $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $value);
 
-        return $parsed ?: throw new InvalidArgumentException('Data inválida.');
+        if (! $parsed || $parsed->toDateString() !== $value) {
+            throw new InvalidArgumentException('Data inválida.');
+        }
+
+        return $parsed;
     }
 
     private function enforceMinMonth(CarbonImmutable $month, McpToken $token): void
@@ -838,19 +1616,32 @@ class McpTools
 
     /**
      * @param  array<string, array<string, mixed>>  $properties
+     * @param  list<string>  $required
+     * @param  array<string, bool>  $annotations
      * @return array<string, mixed>
      */
-    private function def(string $name, string $description, array $properties): array
-    {
+    private function def(
+        string $name,
+        string $description,
+        array $properties,
+        array $required = [],
+        array $annotations = self::READ_ONLY_ANNOTATIONS,
+    ): array {
+        $schema = [
+            'type' => 'object',
+            'properties' => $properties === [] ? new stdClass : $properties,
+            'additionalProperties' => false,
+        ];
+
+        if ($required !== []) {
+            $schema['required'] = $required;
+        }
+
         return [
             'name' => $name,
             'description' => $description,
-            'inputSchema' => [
-                'type' => 'object',
-                'properties' => $properties === [] ? new stdClass : $properties,
-                'additionalProperties' => false,
-            ],
-            'annotations' => self::READ_ONLY_ANNOTATIONS,
+            'inputSchema' => $schema,
+            'annotations' => $annotations,
         ];
     }
 }
