@@ -1,4 +1,4 @@
-@props(['label' => null, 'name', 'options' => [], 'placeholder' => null, 'hint' => null])
+@props(['label' => null, 'name', 'options' => [], 'placeholder' => null, 'hint' => null, 'selected' => null])
 @php
     $model = $attributes->wire('model')->value() ?: $name;
 @endphp
@@ -17,7 +17,7 @@
                 <option value="">{{ $placeholder }}</option>
             @endif
             @foreach ($options as $value => $text)
-                <option value="{{ $value }}">{{ $text }}</option>
+                <option value="{{ $value }}" @selected($selected !== null && (string) $selected === (string) $value)>{{ $text }}</option>
             @endforeach
         </select>
         @svg('heroicon-m-chevron-up-down', 'pointer-events-none absolute right-3 top-1/2 size-5 -translate-y-1/2 text-muted')
